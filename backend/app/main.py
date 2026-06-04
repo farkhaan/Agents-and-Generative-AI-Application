@@ -1,16 +1,19 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .database.connection import engine
-from .database.models import Base
-from .routers import experiments, analytics
 from contextlib import asynccontextmanager
+from .routers import experiments, analytics, predict
+from .services.predictor import load_all_models
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Run when server start
-    Base.metadata.create_all(bind=engine)
+    print("Loading ML models...")
+    load_all_models()
     yield
-    # Run when server end (if cleanup is necessary)
+    # Run when server is off (if cleanup is necessary)
+
+
 app = FastAPI(
     title="MOF DataLab API",
     description="Backend cho MOF Synthesis platform",
@@ -18,22 +21,23 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS: Allow frontend to call API from other domain
 app.add_middleware(
-    CORSMiddleware, # type: ignore
-    allow_origins=["*"],  # limit this later
+    CORSMiddleware,
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(experiments.router)
 app.include_router(analytics.router)
+app.include_router(predict.router)
+
 
 @app.get("/")
 def root():
     return {"message": "MOF DataLab API is running 🚀"}
 
+
 @app.get("/health")
 def health_check():
     return {"status": "healthy"}
-

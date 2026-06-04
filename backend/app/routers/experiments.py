@@ -1,55 +1,94 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import insert
+from fastapi import APIRouter, HTTPException, UploadFile, File, Query
 from typing import Optional, List
-from ..database.connection import get_db
-from ..database.models import Experiment
+from bson import ObjectId
+from ..database.connection import experiments_collection
+from ..database.models import ExperimentDocument
 from ..models.experiment import ExperimentCreate, ExperimentRead
 from ..services.preprocessing import compute_derived_features
 from ..services.csv_import import parse_csv
 
 router = APIRouter(prefix="/experiments", tags=["Experiments"])
 
-@router.post("/", response_model=ExperimentRead, status_code=201)
-def create_experiment(exp: ExperimentCreate, db: Session = Depends(get_db)):
-    data = exp.model_dump()
-    data = compute_derived_features(data)  # server tự tính
-    db_exp = Experiment(**data)
-    db.add(db_exp)
-    db.commit()
-    db.refresh(db_exp)
-    return db_exp
 
-@router.get("/", response_model=List[ExperimentRead])
-def list_experiments(
+@router.post("/", status_code=201)
+async def create_experiment(exp: ExperimentCreate):
+    data = exp.model_dump()
+    data = compute_derived_features(data)
+    result = await experiments_collection.insert_one(data)
+    data["_id"] = str(result.inserted_id)
+    return data
+
+
+@router.get("/")
+async def list_experiments(
     mof_type: Optional[str] = Query(None),
     success:  Optional[bool] = Query(None),
     skip: int = 0,
     limit: int = 100,
-    db: Session = Depends(get_db)
 ):
-    q = db.query(Experiment)
-    if mof_type: q = q.filter(Experiment.mof_type == mof_type)
-    if success is not None: q = q.filter(Experiment.success == success) # haven't consider fail result
-    return q.offset(skip).limit(limit).all()
+    query = {}
+    if mof_type:
+        query["mof_type"] = mof_type
+    if success is not None:
+        query["success"] = success
 
-@router.get("/{exp_id}", response_model=ExperimentRead)
-def get_experiment(exp_id: int, db: Session = Depends(get_db)):
-    exp = db.query(Experiment).filter(Experiment.id == exp_id).first()
-    if not exp:
+    cursor = experiments_collection.find(query).skip(skip).limit(limit)
+    records = await cursor.to_list(length=limit)
+
+    # Convert ObjectId sang string
+    for r in records:
+        r["_id"] = str(r["_id"])
+
+    return records
+
+
+@router.get("/{exp_id}")
+async def get_experiment(exp_id: str):
+    try:
+        oid = ObjectId(exp_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid ID")
+
+    record = await experiments_collection.find_one({"_id": oid})
+
+    if not record:
         raise HTTPException(status_code=404, detail="Experiment not found")
-    return exp
+
+    record["_id"] = str(record["_id"])
+    return record
+
 
 @router.post("/import-csv")
 async def import_csv(
     file: UploadFile = File(...),
     mof_type: str = Query(...),
-    db: Session = Depends(get_db)
 ):
     if not (file.filename and file.filename.endswith(".csv")):
-        raise HTTPException(400, detail="Chỉ nhận file .csv")
+        raise HTTPException(400, detail="Only receive .csv")
+
     contents = await file.read()
     records = parse_csv(contents, mof_type)
-    db.execute(insert(Experiment), records)
-    db.commit()
-    return {"inserted": len(records), "mof_type": mof_type}
+
+    if not records:
+        raise HTTPException(400, detail="Can't sparse data from CSV")
+
+    result = await experiments_collection.insert_many(records)
+    return {
+        "inserted": len(result.inserted_ids),
+        "mof_type": mof_type
+    }
+
+
+@router.delete("/{exp_id}")
+async def delete_experiment(exp_id: str):
+    try:
+        oid = ObjectId(exp_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid ID")
+
+    result = await experiments_collection.delete_one({"_id": oid})
+
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+
+    return {"deleted": exp_id}

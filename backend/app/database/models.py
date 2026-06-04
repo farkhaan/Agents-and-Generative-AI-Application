@@ -1,59 +1,66 @@
-from sqlalchemy import Column, Integer, Float, String, DateTime, Boolean, Enum
-from sqlalchemy.ext.declarative import declarative_base
+from pydantic import BaseModel, Field
+from typing import Optional
 from datetime import datetime, timezone
 
-Base = declarative_base()
 
-class Experiment(Base):
-    __tablename__ = "experiments"
+class ExperimentDocument(BaseModel):
+    # Metadata
+    mof_type:   str
+    operator:   Optional[str] = None
+    batch_id:   Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-    # Primary key
-    id = Column(Integer, primary_key=True, index=True)
+    # Raw inputs
+    mass_linker:             Optional[float] = None  # mg
+    mass_ba:                 Optional[float] = None  # g
+    mass_bph:                Optional[float] = None  # g
+    volume_co_modulator:     Optional[float] = None  # µL
+    volume_linker_solution:  Optional[float] = None  # mL
+    volume_zr6_solution:     Optional[float] = None  # mL
+    temperature:             Optional[float] = None  # °C
+    t_addition:              Optional[float] = None  # °C
 
-    # ── Metadata ────────────────────────────────────────
-    mof_type   = Column(Enum("BA", "BPh", name="mof_enum"), nullable=False)
-    operator   = Column(String,  nullable=True)
-    batch_id   = Column(String,  nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # Converted inputs —
+    eq_modulator:  Optional[float] = None
+    eq_linker:     Optional[float] = None
+    eq_TFA:        Optional[float] = None  # log1p(vol_ul_to_eq(...))
+    V_total_mL:    Optional[float] = None
+    T_reaction:    Optional[float] = None  # = temperature
+    addition_hot:  Optional[int]   = None  # 0 hoặc 1
 
-    # ── Raw inputs ────────────────────────────────────────
-    mass_linker           = Column(Float, nullable=True)  # grams
-    mass_ba               = Column(Float, nullable=True)  # grams
-    mass_bph              = Column(Float, nullable=True)  # grams
-    volume_co_modulator   = Column(Float, nullable=True)  # mL
-    volume_linker_solution= Column(Float, nullable=True)
-    volume_zr6_solution   = Column(Float, nullable=True)
-    temperature           = Column(Float, nullable=True)  # Celsius
-    #reaction_time         = Column(Float, nullable=True)  # minutes
-    t_addition          = Column(Float, nullable=True)
+    # Derived features — Run 1-4
+    modulator_concentration: Optional[float] = None
+    tfa_ratio:               Optional[float] = None
+    modulation_effect:       Optional[float] = None
+    linker_conc:             Optional[float] = None
+    mod_x_T:                 Optional[float] = None
+    TFA_present:             Optional[int]   = None
+    mod_to_linker:           Optional[float] = None
+    TFA_to_linker:           Optional[float] = None
+    total_cap_to_linker:     Optional[float] = None
+    supersaturation:         Optional[float] = None
 
-    # ── Inputs (Converted) ─────────────
-    eq_modulator   = Column(Float, nullable=True)  # equivalents
-    eq_linker      = Column(Float, nullable=True)  # equivalents
-    eq_tfa         = Column(Float, nullable=True)  # equivalents
-    v_total_ml     = Column(Float, nullable=True)  # mL
-    addition_hot   = Column(Integer, nullable=True)
+    # Chemistry-informed features — Run 5
+    acidity_score:       Optional[float] = None
+    TFA_acidity_boost:   Optional[float] = None
+    mod_site_competition: Optional[float] = None
+    T_x_TFA:             Optional[float] = None
+    delta_T:             Optional[float] = None
 
-    # ── New features (Calculated from inputs) ─────────────
-    modulator_concentration = Column(Float, nullable=True) # ln(1+(eq_modulator/v_total_ml))
-    tfa_ratio               = Column(Float, nullable=True) # ln(1+(eq_tfa/eq_modulator))
-    modulation_effect       = Column(Float, nullable=True) # ln(1+(eq_tfa*eq_modulator))
-    linker_conc             = Column(Float, nullable=True) # eq_linker/v_total_ml
-    mod_x_T                 = Column(Float, nullable=True) # log10(eq_modulator*t_reaction)
-    TFA_present             = Column(Integer, nullable=True) # 1 if it has TFA, 0 else
-    mod_to_linker           = Column(Float, nullable=True) # eq_modulator/eq_linker
-    TFA_to_linker           = Column(Float, nullable=True) # eq_TFA/eq_linker
-    total_cap_to_linker     = Column(Float, nullable=True) # (eq_TFA + eq_modulator)/ eq_linker
+    # Regime features — Run 7/8/10
+    is_likely_large:  Optional[int]   = None  # binary, Run 7
+    regime_score:     Optional[float] = None  # continuous 0-1, Run 8/10
+    modulator_dummy:  Optional[int]   = None  # 1=BPh, 0=BA (Merged model)
 
-    # ── Outputs / targets ────────────────────────────────
-    pxrd_ratio              = Column(Float, nullable=True)
-    log1p_pxrd_ratio        = Column(Float, nullable=True)
-    particle_size_nm        = Column(Float, nullable=True)  # nm
-    log10_particle_size     = Column(Float, nullable=True)  # log10(nm)
-    particle_size_dist      = Column(Float, nullable=True)  # %
-    log10_particle_size_dis = Column(Float, nullable=True)
-    success                 = Column(Boolean, nullable=True)
+    # Targets
+    pxrd_ratio:              Optional[float] = None
+    log1p_pxrd_ratio:        Optional[float] = None
+    particle_size_nm:        Optional[float] = None
+    log10_particle_size:     Optional[float] = None
+    particle_size_dist:      Optional[float] = None
+    log10_particle_size_dis: Optional[float] = None
+    success:                 Optional[bool]  = None
 
-    # ── Ghi chú ─────────────────────────────────────────
-    failure_reason = Column(String, nullable=True)
-    notes = Column(String, nullable=True)
+    # Notes
+    failure_reason: Optional[str] = None
+    notes:          Optional[str] = None

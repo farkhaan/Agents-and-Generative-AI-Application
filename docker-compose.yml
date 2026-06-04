@@ -1,37 +1,8 @@
 services:
-
-  # Service 1: FastAPI backend
   api:
-    build: ./backend          # Docker will use backend/Dockerfile to build
+    build: ./backend
     ports:
-      - "8000:8000"           # your_computer:inside_container
+      - "8000:8000"
     env_file:
-      - .env                  # read variables from file .env
-    environment:
-      # Overwrite DATABASE_URL to use PostgreSQL instead of SQLite
-      - DATABASE_URL=postgresql://mofuser:mofpass@db:5432/mofdb
-    depends_on:
-      db:
-        condition: service_healthy   # wait for DB to ready then start
-    volumes:
-      - ./data:/data          # mount data folder into container
+      - .env
     restart: unless-stopped
-
-  # Service 2: PostgreSQL database
-  db:
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_USER: mofuser
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: mofdb
-    volumes:
-      - postgres_data:/var/lib/postgresql/data   # data exist even when restart
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mofuser -d mofdb"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-# named volume for Docker management
-volumes:
-  postgres_data:

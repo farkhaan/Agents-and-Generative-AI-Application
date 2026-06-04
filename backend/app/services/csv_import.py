@@ -2,59 +2,61 @@ import pandas as pd
 import io
 from .preprocessing import compute_derived_features
 
-COLUMN_MAPPING_BPH = {
-    "mass linker"                   : "mass_linker",        # mg
-    "mass Bph"                      : "mass_bph",           # g
-    "volume co-modulator "           : "volume_co_modulator",# µL (TFA)
-    "volume linker solution"        : "volume_linker_solution",
-    "volume Zr6-oxocluster solution": "volume_zr6_solution",
-    "temperature"                   : "temperature",
-    "time"                          : "reaction_time",
-    "success"                       : "success",
-    "reflection ratio 2.6:5.2"     : "pxrd_ratio",
-    "particle size"                 : "particle_size_nm",
-    "particle size distribution"    : "particle_size_dist",
+BPH_RENAME = {
+    "mass linker":                   "mass_linker",
+    "mass Bph":                      "mass_bph",
+    "volume co-modulator":           "volume_co_modulator",
+    "volume linker solution":        "volume_linker_solution",
+    "volume Zr6-oxocluster solution":"volume_zr6_solution",
+    "temperature":                   "temperature",
+    "time":                          "time_h",
+    "success":                       "success",
+    "reflection ratio 2.6:5.2":     "pxrd_ratio",
+    "particle size":                 "particle_size_nm",
+    "particle size distribution":    "particle_size_dist",
 }
 
-COLUMN_MAPPING_BA = {
-    "mass linker"                   : "mass_linker",
-    "mass BA"                       : "mass_ba",
-    "volume co-modulator "           : "volume_co_modulator",
-    "volume linker solution"        : "volume_linker_solution",
-    "volume Zr6-oxocluster solution": "volume_zr6_solution",
-    "temperature"                   : "temperature",
-    "time"                          : "reaction_time",
-    "Hot Addition"                  : "t_addition",         # raw °C
-    "success"                       : "success",
-    "reflection ratio 2.6:5.2"     : "pxrd_ratio",
-    "particle size"                 : "particle_size_nm",
-    "particle size distribution"    : "particle_size_dist",
+BA_RENAME = {
+    "mass linker":                   "mass_linker",
+    "mass BA":                       "mass_ba",
+    "volume co-modulator":           "volume_co_modulator",
+    "volume linker solution":        "volume_linker_solution",
+    "volume Zr6-oxocluster solution":"volume_zr6_solution",
+    "temperature":                   "temperature",
+    "time":                          "time_h",
+    "Hot Addition":                  "t_addition",
+    "success":                       "success",
+    "reflection ratio 2.6:5.2":     "pxrd_ratio",
+    "particle size":                 "particle_size_nm",
+    "particle size distribution":    "particle_size_dist",
 }
 
 
 def parse_csv(contents: bytes, mof_type: str) -> list[dict]:
-    df: pd.DataFrame = pd.read_csv(  # type: ignore
-        io.StringIO(contents.decode("utf-8"))
-    )
-    # DEBUG
-    print("=== CSV columns ===")
-    print(list(df.columns))
-    print("===================")
+    """
+    Đọc CSV từ lab, rename cột, tính derived features.
+    Trả về list of dicts sẵn sàng insert vào MongoDB.
+    """
+    df = pd.read_csv(io.BytesIO(contents))
 
-    mapping = COLUMN_MAPPING_BA if mof_type == "BA" else COLUMN_MAPPING_BPH
-    df = df.rename(columns=mapping)
+    # Chọn rename map theo mof_type
+    rename_map = BPH_RENAME if mof_type == "BPh" else BA_RENAME
+    df = df.rename(columns=rename_map)
+
+    # Thêm mof_type vào mỗi row
     df["mof_type"] = mof_type
 
-    if "t_addition" not in df.columns:
-        df["t_addition"] = 25.0     #
+    # Chỉ giữ các cột có trong rename map + mof_type
+    keep_cols = list(rename_map.values()) + ["mof_type"]
+    df = df[[c for c in keep_cols if c in df.columns]]
 
-    if "addition_hot" not in df.columns:
-        df["addition_hot"] = df["t_addition"].apply(
-            lambda x: 1 if x is not None and x > 25.0 else 0
-        )
+    # Thay NaN bằng None để MongoDB chấp nhận
+    df = df.where(pd.notna(df), None)
 
-    # NaN → None
-    records = df.where(pd.notnull(df), None).to_dict("records")
+    records = []
+    for _, row in df.iterrows():
+        data = row.to_dict()
+        data = compute_derived_features(data)
+        records.append(data)
 
-    # Derived features for each row
-    return [compute_derived_features(r) for r in records]
+    return records
