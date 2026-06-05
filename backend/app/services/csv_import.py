@@ -34,23 +34,23 @@ BA_RENAME = {
 
 def parse_csv(contents: bytes, mof_type: str) -> list[dict]:
     """
-    Đọc CSV từ lab, rename cột, tính derived features.
-    Trả về list of dicts sẵn sàng insert vào MongoDB.
+    Read the lab CSV, rename columns, compute derived features.
+    Return a list of dicts ready to insert into MongoDB.
     """
     df = pd.read_csv(io.BytesIO(contents))
 
-    # Chọn rename map theo mof_type
+    # Select the rename map based on mof_type
     rename_map = BPH_RENAME if mof_type == "BPh" else BA_RENAME
     df = df.rename(columns=rename_map)
 
-    # Thêm mof_type vào mỗi row
+    # Add mof_type to each row
     df["mof_type"] = mof_type
 
-    # Chỉ giữ các cột có trong rename map + mof_type
+    # Keep only the columns present in the rename map + mof_type
     keep_cols = list(rename_map.values()) + ["mof_type"]
     df = df[[c for c in keep_cols if c in df.columns]]
 
-    # Thay NaN bằng None để MongoDB chấp nhận
+    # Replace NaN with None so MongoDB accepts it
     df = df.where(pd.notna(df), None)
 
     records = []

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from .routers import experiments, analytics, predict
+from .routers import analytics, predict, chat
 from .services.predictor import load_all_models
 
 
@@ -16,7 +16,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="MOF DataLab API",
-    description="Backend cho MOF Synthesis platform",
+    description="Backend for the MOF Synthesis platform",
     version="0.1.0",
     lifespan=lifespan
 )
@@ -28,9 +28,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(experiments.router)
 app.include_router(analytics.router)
 app.include_router(predict.router)
+app.include_router(chat.router)
 
 
 @app.get("/")

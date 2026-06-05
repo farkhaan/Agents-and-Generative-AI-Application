@@ -61,7 +61,11 @@ class MOFPredictor(BaseEstimator, RegressorMixin):
 
 
 # ── Model registry ────────────────────────────────────────────────
-MODELS_DIR = os.getenv("MODELS_DIR", "/models")
+# In Docker /models is used; locally the repo's models_pkl folder is used.
+_LOCAL_MODELS = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models_pkl")
+)
+MODELS_DIR = os.getenv("MODELS_DIR") or ("/models" if os.path.isdir("/models") else _LOCAL_MODELS)
 _registry: dict = {}
 
 class _CustomUnpickler(pickle.Unpickler):
@@ -79,7 +83,7 @@ def load_all_models():
     """Load all .pkl when server start."""
     global _registry
     if not os.path.exists(MODELS_DIR):
-        print(f"WARNING: MODELS_DIR {MODELS_DIR} không tồn tại")
+        print(f"WARNING: MODELS_DIR {MODELS_DIR} does not exist")
         return
 
     # Create fake module __main__ contain MOFPredictor

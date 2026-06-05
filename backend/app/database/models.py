@@ -26,7 +26,7 @@ class ExperimentDocument(BaseModel):
     eq_TFA:        Optional[float] = None  # log1p(vol_ul_to_eq(...))
     V_total_mL:    Optional[float] = None
     T_reaction:    Optional[float] = None  # = temperature
-    addition_hot:  Optional[int]   = None  # 0 hoặc 1
+    addition_hot:  Optional[int]   = None  # 0 or 1
 
     # Derived features — Run 1-4
     modulator_concentration: Optional[float] = None

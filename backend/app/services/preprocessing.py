@@ -57,7 +57,7 @@ def compute_derived_features(data: dict) -> dict:
     if data.get("volume_linker_solution") is not None and data.get("volume_zr6_solution") is not None:
         data["V_total_mL"] = float(data["volume_linker_solution"] + data["volume_zr6_solution"])
 
-    # T_reaction (đổi tên từ temperature)
+    # T_reaction (renamed from temperature)
     if data.get("temperature") is not None:
         data["T_reaction"] = float(data["temperature"])
 
@@ -160,7 +160,7 @@ def compute_derived_features(data: dict) -> dict:
         if total > 0:
             data["regime_score"] = float(fired / total)
 
-    # modulator_dummy: dùng cho Merged model
+    # modulator_dummy: used for the Merged model
     data["modulator_dummy"] = 1 if mof_type == "BPh" else 0
 
     # ── 5. Transform targets ──────────────────────────────────────

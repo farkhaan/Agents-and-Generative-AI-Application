@@ -35,7 +35,7 @@ async def list_experiments(
     cursor = experiments_collection.find(query).skip(skip).limit(limit)
     records = await cursor.to_list(length=limit)
 
-    # Convert ObjectId sang string
+    # Convert ObjectId to string
     for r in records:
         r["_id"] = str(r["_id"])
 

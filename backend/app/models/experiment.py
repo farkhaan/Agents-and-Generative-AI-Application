@@ -4,7 +4,7 @@ from datetime import datetime
 
 
 class ExperimentCreate(BaseModel):
-    """POST /experiments — client gửi lên"""
+    """POST /experiments — sent by the client"""
     mof_type: Literal["BA", "BPh"]
 
     # Raw inputs
@@ -17,7 +17,7 @@ class ExperimentCreate(BaseModel):
     temperature:             Optional[float] = Field(None, ge=60, le=150)
     t_addition:              Optional[float] = Field(None, ge=25)
 
-    # Targets (lab đo được)
+    # Targets (measured in the lab)
     success:              Optional[bool]  = None
     pxrd_ratio:           Optional[float] = Field(None, ge=0)
     particle_size_nm:     Optional[float] = Field(None, gt=0)
@@ -29,8 +29,8 @@ class ExperimentCreate(BaseModel):
 
 
 class ExperimentRead(BaseModel):
-    """GET /experiments — server trả về"""
-    id:         Optional[str]      = None  # MongoDB _id dạng string
+    """GET /experiments — returned by the server"""
+    id:         Optional[str]      = None  # MongoDB _id as a string
     mof_type:   str
     created_at: Optional[datetime] = None
     operator:   Optional[str]      = None
@@ -46,7 +46,7 @@ class ExperimentRead(BaseModel):
     temperature:             Optional[float] = None
     t_addition:              Optional[float] = None
 
-    # Converted inputs — tên đúng theo notebook
+    # Converted inputs — names matching the notebook
     eq_modulator:  Optional[float] = None
     eq_linker:     Optional[float] = None
     eq_TFA:        Optional[float] = None

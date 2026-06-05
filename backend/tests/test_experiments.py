@@ -97,12 +97,12 @@ class TestVolUlToEq:
 # 3. COMPUTE DERIVED FEATURES
 # ══════════════════════════════════════════════════════════
 
-# Raw data mẫu — BA experiment điển hình
+# Sample raw data — a typical BA experiment
 BA_SAMPLE = {
     "mof_type":              "BA",
     "mass_linker":           50.0,    # mg
     "mass_ba":               1.5,     # g
-    "volume_co_modulator":   0.0,     # µL (không có TFA)
+    "volume_co_modulator":   0.0,     # µL (no TFA)
     "volume_linker_solution": 3.0,    # mL
     "volume_zr6_solution":   8.0,     # mL
     "temperature":           100.0,   # °C
