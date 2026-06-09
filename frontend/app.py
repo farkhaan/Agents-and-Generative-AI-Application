@@ -27,6 +27,86 @@ st.set_page_config(
     layout="wide",
 )
 
+# ── Custom CSS ────────────────────────────────────────────────────
+st.markdown("""
+<style>
+/* Main background */
+.stApp {
+    background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+    color: #f0f0f0;
+}
+
+/* Sidebar */
+[data-testid="stSidebar"] {
+    background: rgba(15, 12, 41, 0.95) !important;
+    border-right: 1px solid rgba(130, 80, 255, 0.3);
+}
+
+/* Title */
+h1 {
+    background: linear-gradient(90deg, #a78bfa, #60a5fa);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    font-weight: 800 !important;
+    font-size: 2.2rem !important;
+}
+
+/* Chat messages */
+[data-testid="stChatMessage"] {
+    background: rgba(255,255,255,0.05) !important;
+    border: 1px solid rgba(167, 139, 250, 0.2);
+    border-radius: 12px !important;
+    margin-bottom: 8px;
+    padding: 4px 8px;
+}
+
+/* Chat input */
+[data-testid="stChatInput"] textarea {
+    background: rgba(255,255,255,0.08) !important;
+    border: 1px solid rgba(167, 139, 250, 0.4) !important;
+    border-radius: 12px !important;
+    color: white !important;
+}
+
+/* Buttons */
+.stButton > button {
+    background: rgba(167, 139, 250, 0.15) !important;
+    border: 1px solid rgba(167, 139, 250, 0.4) !important;
+    color: #e2d9f3 !important;
+    border-radius: 8px !important;
+    transition: all 0.2s ease;
+}
+.stButton > button:hover {
+    background: rgba(167, 139, 250, 0.35) !important;
+    border-color: #a78bfa !important;
+    transform: translateY(-1px);
+}
+
+/* Primary button (New Chat) */
+.stButton > button[kind="primary"] {
+    background: linear-gradient(90deg, #7c3aed, #4f46e5) !important;
+    border: none !important;
+    color: white !important;
+    font-weight: 600 !important;
+}
+
+/* Success/Error messages */
+.stAlert {
+    border-radius: 8px !important;
+}
+
+/* Divider */
+hr {
+    border-color: rgba(167, 139, 250, 0.2) !important;
+}
+
+/* Caption text */
+.stCaption {
+    color: rgba(200, 185, 255, 0.6) !important;
+}
+</style>
+""", unsafe_allow_html=True)
+
 
 # ── Session state defaults ────────────────────────────────────────
 def _init_state():
@@ -129,7 +209,10 @@ with st.sidebar:
     # Backend health
     try:
         h = requests.get(f"{BACKEND_URL}/health", timeout=3)
-        st.success("Backend connected ✅") if h.ok else st.error("Backend not responding")
+        if h.ok:
+            st.success("Backend connected ✅")
+        else:
+            st.error("Backend not responding")
     except Exception:
         st.error("Cannot reach backend ❌")
         st.caption(f"Expected: {BACKEND_URL}")
