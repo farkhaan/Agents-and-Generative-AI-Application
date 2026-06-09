@@ -30,79 +30,110 @@ st.set_page_config(
 # ── Custom CSS ────────────────────────────────────────────────────
 st.markdown("""
 <style>
-/* Main background */
+/* ── Base ── */
 .stApp {
-    background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
-    color: #f0f0f0;
+    background-color: #f5f4ef;
+    font-family: "Söhne", ui-sans-serif, system-ui, sans-serif;
+    color: #1a1a1a;
 }
 
-/* Sidebar */
+/* ── Sidebar ── */
 [data-testid="stSidebar"] {
-    background: rgba(15, 12, 41, 0.95) !important;
-    border-right: 1px solid rgba(130, 80, 255, 0.3);
+    background-color: #eeece3 !important;
+    border-right: 1px solid #d9d6cb !important;
+}
+[data-testid="stSidebar"] * {
+    color: #1a1a1a !important;
 }
 
-/* Title */
-h1 {
-    background: linear-gradient(90deg, #a78bfa, #60a5fa);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    font-weight: 800 !important;
-    font-size: 2.2rem !important;
+/* ── Sidebar title ── */
+[data-testid="stSidebar"] h1 {
+    font-size: 1.1rem !important;
+    font-weight: 700 !important;
+    color: #1a1a1a !important;
+    -webkit-text-fill-color: #1a1a1a !important;
 }
 
-/* Chat messages */
+/* ── Main title ── */
+.stApp h1 {
+    font-size: 1.8rem !important;
+    font-weight: 700 !important;
+    color: #cc5500 !important;
+    -webkit-text-fill-color: #cc5500 !important;
+}
+
+/* ── Chat messages ── */
 [data-testid="stChatMessage"] {
-    background: rgba(255,255,255,0.05) !important;
-    border: 1px solid rgba(167, 139, 250, 0.2);
+    background-color: #ffffff !important;
+    border: 1px solid #e5e3db !important;
     border-radius: 12px !important;
-    margin-bottom: 8px;
-    padding: 4px 8px;
+    margin-bottom: 8px !important;
+    padding: 12px 16px !important;
+    color: #1a1a1a !important;
+}
+[data-testid="stChatMessage"] p,
+[data-testid="stChatMessage"] li,
+[data-testid="stChatMessage"] span {
+    color: #1a1a1a !important;
 }
 
-/* Chat input */
+/* User message slightly different */
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
+    background-color: #fff8f0 !important;
+    border-color: #f0cba8 !important;
+}
+
+/* ── Chat input ── */
+[data-testid="stChatInput"] {
+    background-color: #ffffff !important;
+    border: 1.5px solid #d9d6cb !important;
+    border-radius: 16px !important;
+}
 [data-testid="stChatInput"] textarea {
-    background: rgba(255,255,255,0.08) !important;
-    border: 1px solid rgba(167, 139, 250, 0.4) !important;
-    border-radius: 12px !important;
-    color: white !important;
+    color: #1a1a1a !important;
+    background: transparent !important;
 }
 
-/* Buttons */
+/* ── Buttons ── */
 .stButton > button {
-    background: rgba(167, 139, 250, 0.15) !important;
-    border: 1px solid rgba(167, 139, 250, 0.4) !important;
-    color: #e2d9f3 !important;
+    background-color: #ffffff !important;
+    border: 1px solid #d9d6cb !important;
+    color: #1a1a1a !important;
     border-radius: 8px !important;
-    transition: all 0.2s ease;
+    font-size: 0.85rem !important;
+    transition: background 0.15s ease;
 }
 .stButton > button:hover {
-    background: rgba(167, 139, 250, 0.35) !important;
-    border-color: #a78bfa !important;
-    transform: translateY(-1px);
+    background-color: #e8e6de !important;
 }
 
-/* Primary button (New Chat) */
+/* Primary (New Chat) button */
 .stButton > button[kind="primary"] {
-    background: linear-gradient(90deg, #7c3aed, #4f46e5) !important;
+    background-color: #cc5500 !important;
     border: none !important;
-    color: white !important;
+    color: #ffffff !important;
     font-weight: 600 !important;
+    border-radius: 10px !important;
+}
+.stButton > button[kind="primary"]:hover {
+    background-color: #b34a00 !important;
 }
 
-/* Success/Error messages */
-.stAlert {
-    border-radius: 8px !important;
-}
-
-/* Divider */
+/* ── Divider ── */
 hr {
-    border-color: rgba(167, 139, 250, 0.2) !important;
+    border-color: #d9d6cb !important;
 }
 
-/* Caption text */
-.stCaption {
-    color: rgba(200, 185, 255, 0.6) !important;
+/* ── Captions ── */
+.stCaption, small {
+    color: #6b6b6b !important;
+}
+
+/* ── Expander ── */
+[data-testid="stExpander"] {
+    background: #ffffff !important;
+    border: 1px solid #e5e3db !important;
+    border-radius: 8px !important;
 }
 </style>
 """, unsafe_allow_html=True)
