@@ -9,7 +9,7 @@ GET    /conversations/{id}         Get one conversation with messages
 PATCH  /conversations/{id}         Update messages (and optionally title)
 DELETE /conversations/{id}         Delete a conversation
 """
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 import uuid
 
@@ -60,7 +60,7 @@ class ConversationFull(ConversationSummary):
 # ── Helpers ───────────────────────────────────────────────────────
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now().isoformat()
 
 
 def _make_title(messages: list) -> str:
