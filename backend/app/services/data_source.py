@@ -106,19 +106,28 @@ def load_csv_records() -> list[dict]:
 # MongoDB read path
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _load_from_csv() -> pd.DataFrame:
+    """Fallback: read directly from CSV files in DATA_DIR."""
+    records = load_csv_records()
+    if not records:
+        print(f">>> data_source: No CSV files found in {DATA_DIR}")
+        return pd.DataFrame()
+    print(f">>> data_source: Loaded {len(records)} records from CSV ({DATA_DIR})")
+    return pd.DataFrame(records)
+
+
 @lru_cache(maxsize=1)
 def load_dataset() -> pd.DataFrame:
-    """Reads all experiments from MongoDB and returns a DataFrame (without _id)."""
+    """Reads from MongoDB; falls back to CSV if empty or unreachable."""
     try:
         docs = list(sync_collection.find({}, {"_id": 0}))
-    except Exception as e:  # Atlas unreachable / auth error → degrade gracefully
-        print(f">>> data_source: MongoDB read failed ({type(e).__name__}: {e})")
-        return pd.DataFrame()
-
+    except Exception as e:
+        print(f">>> MongoDB failed ({type(e).__name__}: {e}) - falling back to CSV")
+        return _load_from_csv()
     if not docs:
-        print(">>> data_source: 'experiments' collection is empty. "
-              "Run `python seed_mongo.py` to load the CSVs into MongoDB.")
-        return pd.DataFrame()
+        print(">>> MongoDB empty - falling back to CSV. Run seed_mongo.py to populate.")
+        return _load_from_csv()
+    print(f">>> Loaded {len(docs)} records from MongoDB")
     return pd.DataFrame(docs)
 
 

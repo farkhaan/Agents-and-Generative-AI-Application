@@ -371,14 +371,72 @@ def _corr_bar_chart(corr: dict, *, target=None, mof=None, caption=None):
     st.caption(caption or "🟠 positive correlation · 🔵 negative · longer bar = stronger relationship")
 
 
+def _run_plot_code(code: str):
+    """Execute generated matplotlib/seaborn code and return PNG bytes."""
+    import io
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import pandas as pd
+    plt.close("all")
+    ns = {"pd": pd, "plt": plt, "np": np, "__builtins__": __builtins__}
+    try:
+        import seaborn as sns
+        ns["sns"] = sns
+    except ImportError:
+        pass
+    try:
+        exec(code, ns)
+        figs = [plt.figure(i) for i in plt.get_fignums()]
+        if not figs:
+            return None, "No figure generated"
+        buf = io.BytesIO()
+        figs[-1].savefig(buf, format="png", bbox_inches="tight", dpi=150)
+        buf.seek(0)
+        return buf.read(), None
+    except Exception as e:
+        return None, str(e)
+    finally:
+        plt.close("all")
+
+
 def _render_charts(tool_calls: list):
-    """Render a chart for any correlation/importance tool result (chart goes
-    above the assistant's written explanation)."""
+    """Render charts above the assistant written explanation."""
     for tc in tool_calls:
         name = tc.get("name")
         res  = tc.get("result") or {}
 
-        if name == "get_correlations":
+        if name == "generate_plot_code":
+            code = res.get("python_code", "")
+            if code:
+                img_bytes, err = _run_plot_code(code)
+                if img_bytes:
+                    st.image(img_bytes, use_column_width=True)
+                elif err:
+                    st.warning(f"Could not auto-render plot: {err}")
+                with st.expander("🐍 Python code (copy to run locally)"):
+                    st.code(code, language="python")
+                if res.get("note"):
+                    st.caption(f"📊 {res['note']}")
+
+        elif name == "get_feature_info":
+            feats = res if isinstance(res, dict) else {}
+            for feat_name, info in feats.items():
+                if not isinstance(info, dict) or "error" in info:
+                    continue
+                with st.expander(f"🔬 **{info.get('label', feat_name)}** (`{feat_name}`)"):
+                    cols = st.columns(2)
+                    with cols[0]:
+                        st.markdown(f"**What:** {info.get('description', '—')}")
+                        st.markdown(f"**Raw input:** `{info.get('raw_input', '—')}`")
+                        st.markdown(f"**Controllable:** {'✅ Yes' if info.get('controllable') else '❌ No (derived)'}")
+                    with cols[1]:
+                        if info.get("formula"):
+                            st.markdown("**Formula:**")
+                            st.code(info["formula"], language="text")
+
+        elif name == "get_correlations":
             data = res.get("correlations_with_target") or {}
             if data:
                 _corr_bar_chart(data, target=res.get("target"), mof=res.get("mof_type"))
