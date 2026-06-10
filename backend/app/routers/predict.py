@@ -24,7 +24,6 @@ class TargetPrediction(BaseModel):
     unit:          str
     model:         str
     r2_original:   float
-    loo_r2_log:    float
     features_used: list[str]
 
 
@@ -37,41 +36,30 @@ class ForwardResponse(BaseModel):
 
 @router.post("/forward", response_model=ForwardResponse)
 def predict_forward_endpoint(req: ForwardRequest):
-    # derived features from raw inputs
     data = req.model_dump()
     data = compute_derived_features(data)
 
     results = {}
 
-    # predict particle size
     try:
-        ps = predict_forward(data, req.mof_type, "log10_particle_size")
+        ps = predict_forward(data, req.mof_type, "particle_size_nm")
         results["particle_size_nm"] = TargetPrediction(
             prediction=ps["prediction"],
             unit=ps["unit"],
             model=ps["model"],
             r2_original=ps["r2_original"],
-            loo_r2_log=ps["loo_r2_log"],
             features_used=ps["features_used"],
         )
     except KeyError as e:
-        raise HTTPException(404, detail=f"Can´t find model: {e}")
-
-    # predict pxrd_ratio
-    if req.mof_type == "BPh" and results.get("particle_size_nm"):
-        import numpy as np
-        data["loo_log10_particle_size"] = float(
-            np.log10(results["particle_size_nm"].prediction)
-        )
+        raise HTTPException(404, detail=f"Model not found: {e}")
 
     try:
-        pxrd = predict_forward(data, req.mof_type, "log1p_pxrd_ratio")
+        pxrd = predict_forward(data, req.mof_type, "pxrd_ratio")
         results["pxrd_ratio"] = TargetPrediction(
             prediction=pxrd["prediction"],
             unit=pxrd["unit"],
             model=pxrd["model"],
             r2_original=pxrd["r2_original"],
-            loo_r2_log=pxrd["loo_r2_log"],
             features_used=pxrd["features_used"],
         )
     except KeyError:

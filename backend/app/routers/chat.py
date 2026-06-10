@@ -49,7 +49,7 @@ def chat_endpoint(req: ChatRequest):
         reply=out["reply"],
         tool_calls=out.get("tool_calls", []),
         session_id=req.session_id,
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("CLAUDE_MODEL", "claude-haiku-4-5-20251001"),
         message_count=len(msgs),
     )
 

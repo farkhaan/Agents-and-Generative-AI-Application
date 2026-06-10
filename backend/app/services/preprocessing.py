@@ -14,6 +14,8 @@ PKA_BA       = 4.20
 PKA_BPH      = 4.18
 PKA_TFA      = 0.52
 
+ZR6_COORD    = 8     # effective coordination sites per Zr6 node for H4TBAPy linker
+
 # ── is_likely_large (notebook Run 7) ──────────
 LARGE_THRESH_BPH = 6.320    # modulation_effect >= thres → likely large (BPh)
 LARGE_THRESH_BA  = 199.221  # mod_to_linker >= thres → likely large (BA)
@@ -124,6 +126,29 @@ def compute_derived_features(data: dict) -> dict:
     if T_rxn is not None and eq_tfa is not None:
         data["T_x_TFA"] = float(T_rxn * eq_tfa)
         data["delta_T"] = float(T_rxn - (T_add or 25.0))
+
+    # node_linker_coverage: fraction of Zr6 coordination sites occupied by linker
+    # Formula: (4 * eq_linker) / ZR6_COORD  where ZR6_COORD = 8
+    if eq_linker is not None:
+        data["node_linker_coverage"] = float((4 * eq_linker) / ZR6_COORD)
+
+    # linker_conc_mM and Zr6_conc_mM (Run 5 chemistry features)
+    if eq_linker is not None and V and V > 0:
+        data["linker_conc_mM"] = float((eq_linker * ZR6_MMOL) / V)
+    if V and V > 0:
+        data["Zr6_conc_mM"] = float(ZR6_MMOL / V)
+
+    # thermal_dose = log10(T_reaction * time_h)
+    if T_rxn is not None and data.get("time_h") is not None and T_rxn * data["time_h"] > 0:
+        data["thermal_dose"] = float(np.log10(T_rxn * data["time_h"]))
+
+    # dilution = V_total_mL / eq_linker
+    if V and V > 0 and eq_linker and eq_linker > 0:
+        data["dilution"] = float(V / eq_linker)
+
+    # T_gradient = T_reaction - T_addition  (alias for delta_T, same formula)
+    if T_rxn is not None:
+        data["T_gradient"] = float(T_rxn - (T_add or 25.0))
 
     # ── 4. Regime score (Run 8/10) ────────────────────────────────
 

@@ -1,12 +1,25 @@
+"""
+MOF predictor — Schema B only (new pkl format).
+
+MOFPredictor attributes (as saved in pkl):
+  pipeline, feature_names, dataset, target, model_name,
+  inv_fn_name, r2_orig, run, mae
+
+Registry key: (dataset, target)  e.g. ("BPh", "particle_size_nm")
+
+inv_fn_name values:
+  "10**y"    → 10 ** y   (particle size, log10 space)
+  "expm1"    → expm1(y)  (pxrd_ratio, log1p space)
+  "identity" → y         (raw target, no transform)
+"""
 import numpy as np
 import pandas as pd
 import joblib
-import pickle
 import os
-from sklearn.base import BaseEstimator, RegressorMixin
-from sklearn.metrics import r2_score
 import sys
 from types import ModuleType
+from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.metrics import r2_score
 
 
 # ── Inverse transform functions ───────────────────────────────────
@@ -16,114 +29,141 @@ def _inv_log10(y):
 def _inv_log1p(y):
     return np.expm1(np.asarray(y))
 
+def _inv_identity(y):
+    return np.asarray(y, dtype=float)
+
+
+_INV_FN_MAP = {
+    "10**y":    _inv_log10,
+    "expm1":    _inv_log1p,
+    "identity": _inv_identity,
+}
+
+# target → unit string
+_TARGET_UNITS = {
+    "particle_size_nm":  "nm",
+    "pxrd_ratio":        "—",
+    "particle_size_dis": "%",
+}
+
 
 class MOFPredictor(BaseEstimator, RegressorMixin):
-    _INVERSE = {
-        "log10_particle_size"    : (_inv_log10, "particle_size_nm", "nm"),
-        "log1p_pxrd_ratio"       : (_inv_log1p, "pxrd_ratio",       "—"),
-        "log10_particle_size_dis": (_inv_log10, "particle_size_dis", "%"),
-    }
+    """
+    Thin wrapper around a sklearn Pipeline.
+    Handles inverse-transform of log-space predictions back to original units.
+    """
 
-    def __init__(self, pipeline, log_target, model_name,
-                 dataset, feature_names, loo_r2_log=None,
-                 r2_original=None, run_name="", **kwargs):
-        if log_target not in self._INVERSE:
-            raise ValueError(f"Unknown log_target: {log_target!r}")
+    def __init__(self, pipeline, feature_names, dataset, target,
+                 model_name, inv_fn_name, r2_orig=0.0, run="", mae=0.0,
+                 **kwargs):
         self.pipeline      = pipeline
-        self.log_target    = log_target
-        self.model_name    = model_name
+        self.feature_names = feature_names or []
         self.dataset       = dataset
-        self.feature_names = feature_names
-        self.loo_r2_log    = loo_r2_log or 0.0
-        self.r2_original   = r2_original or 0.0
-        self.run_name      = run_name
+        self.target        = target
+        self.model_name    = model_name
+        self.inv_fn_name   = inv_fn_name
+        self.r2_orig       = r2_orig
+        self.run           = run
+        self.mae           = mae
+        self._resolve()
 
-        inv_fn, orig_name, unit = self._INVERSE[log_target]
-        self._inv_fn   = inv_fn
-        self.orig_name = orig_name
-        self.unit      = unit
+    def __setstate__(self, state: dict) -> None:
+        """Restore from joblib/pickle without calling __init__."""
+        self.__dict__.update(state)
+        self._resolve()
 
-    def predict(self, X):
+    def _resolve(self) -> None:
+        """Derive runtime attributes from stored schema."""
+        self._inv_fn    = _INV_FN_MAP.get(self.inv_fn_name, _inv_identity)
+        self.orig_name  = self.target
+        self.unit       = _TARGET_UNITS.get(self.target, "?")
+        # Aliases for code that uses old attribute names
+        self.r2_original = self.r2_orig
+        self.run_name    = self.run
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
         return self._inv_fn(self.pipeline.predict(X))
 
-    def predict_log(self, X):
+    def predict_log(self, X: pd.DataFrame) -> np.ndarray:
         return self.pipeline.predict(X)
 
-    def score(self, X, y_orig):
-        return r2_score(y_orig, self.predict(X))
+    def score(self, X: pd.DataFrame, y_orig: np.ndarray) -> float:
+        return float(r2_score(y_orig, self.predict(X)))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"MOFPredictor(dataset={self.dataset!r}, "
-                f"target={self.orig_name!r} [{self.unit}], "
+                f"target={self.target!r} [{self.unit}], "
                 f"model={self.model_name!r}, "
-                f"R²(original)={self.r2_original:.3f}, "
-                f"R²(log)={self.loo_r2_log:.3f})")
+                f"R²={self.r2_orig:.3f}, "
+                f"features={len(self.feature_names)})")
 
 
 # ── Model registry ────────────────────────────────────────────────
-# In Docker /models is used; locally the repo's models_pkl folder is used.
 _LOCAL_MODELS = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models_pkl")
 )
 MODELS_DIR = os.getenv("MODELS_DIR") or ("/models" if os.path.isdir("/models") else _LOCAL_MODELS)
-_registry: dict = {}
 
-class _CustomUnpickler(pickle.Unpickler):
-    """Override class lookup so map __main__.MOFPredictor → predictor.MOFPredictor"""
-    def find_class(self, module, name):
-        if name == "MOFPredictor":
-            return MOFPredictor
-        if name == "_inv_log10":
-            return _inv_log10
-        if name == "_inv_log1p":
-            return _inv_log1p
-        return super().find_class(module, name)
+_registry: dict[tuple[str, str], MOFPredictor] = {}
 
-def load_all_models():
-    """Load all .pkl when server start."""
+
+def load_all_models() -> None:
+    """Load every .pkl in MODELS_DIR into the registry at server startup."""
     global _registry
     if not os.path.exists(MODELS_DIR):
         print(f"WARNING: MODELS_DIR {MODELS_DIR} does not exist")
         return
 
-    # Create fake module __main__ contain MOFPredictor
-    # so joblib can find class when deserializing
     fake_main = ModuleType("__main__")
     fake_main.MOFPredictor = MOFPredictor
     fake_main._inv_log10   = _inv_log10
     fake_main._inv_log1p   = _inv_log1p
     sys.modules["__main__"] = fake_main
 
-    for fname in os.listdir(MODELS_DIR):
+    for fname in sorted(os.listdir(MODELS_DIR)):
         if not fname.endswith(".pkl"):
             continue
         fpath = os.path.join(MODELS_DIR, fname)
         try:
             predictor = joblib.load(fpath)
-            key = (predictor.dataset, predictor.log_target)
+            _verify_features(predictor, fname)
+            key = (predictor.dataset, predictor.target)
             _registry[key] = predictor
             print(f"  Loaded: {fname} → {predictor}")
         except Exception as e:
             print(f"  ERROR loading {fname}: {e}")
 
-    print(f"Models loaded: {list(_registry.keys())}")
+    print(f"Models loaded: {sorted(_registry.keys())}")
 
 
-def get_predictor(dataset: str, log_target: str) -> MOFPredictor:
-    """Models from registry."""
-    key = (dataset, log_target)
+def _verify_features(predictor: MOFPredictor, fname: str) -> None:
+    """Warn if feature_names count mismatches pipeline n_features_in_."""
+    try:
+        n_pipeline = predictor.pipeline.steps[0][1].n_features_in_
+    except AttributeError:
+        return
+    n_meta = len(predictor.feature_names)
+    if n_meta != n_pipeline:
+        print(f"  ⚠ {fname}: feature_names={n_meta} but pipeline expects {n_pipeline}")
+
+
+def get_predictor(dataset: str, target: str) -> MOFPredictor:
+    """Retrieve a predictor by (dataset, target)."""
+    key = (dataset, target)
     if key not in _registry:
-        raise KeyError(f"No model for {key}. "
-                       f"Available: {list(_registry.keys())}")
+        raise KeyError(
+            f"No model for {key}. Available: {sorted(_registry.keys())}"
+        )
     return _registry[key]
 
 
 def predict_forward(
     features: dict,
     mof_type: str,
-    log_target: str = "log10_particle_size"
+    target: str = "particle_size_nm",
 ) -> dict:
-    predictor = get_predictor(mof_type, log_target)
+    """Predict target for a given MOF type from a pre-computed features dict."""
+    predictor = get_predictor(mof_type, target)
     feature_names = predictor.feature_names
 
     row = {f: features.get(f, np.nan) for f in feature_names}
@@ -138,8 +178,7 @@ def predict_forward(
         "unit":          predictor.unit,
         "orig_name":     predictor.orig_name,
         "model":         predictor.model_name,
-        "run":           getattr(predictor, "run_name", ""),
-        "r2_original":   getattr(predictor, "r2_original", 0.0),
-        "loo_r2_log":    getattr(predictor, "loo_r2_log", 0.0),
+        "run":           predictor.run,
+        "r2_original":   predictor.r2_orig,
         "features_used": feature_names,
     }

@@ -12,7 +12,7 @@ scikit-learn==1.6.1
 joblib==1.4.2
 
 # --- LLM (Gemini) ---
-google-generativeai==0.8.3
+anthropic>=0.40.0
 
 # --- Database (MongoDB Atlas) ---
 motor==3.7.1
