@@ -1,5 +1,5 @@
 """
-Conversations router.
+Conversations router — persistent chat history in MongoDB Atlas.
 
 Endpoints
 ---------
@@ -8,6 +8,9 @@ GET    /conversations/             List all conversations (no messages)
 GET    /conversations/{id}         Get one conversation with messages
 PATCH  /conversations/{id}         Update messages (and optionally title)
 DELETE /conversations/{id}         Delete a conversation
+
+Each document is keyed by a string ``id`` (uuid4) rather than Mongo's
+``_id`` so the frontend can use the same id end-to-end.
 """
 from datetime import datetime
 from typing import Optional
@@ -16,13 +19,7 @@ import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..database.sqlite_db import (
-    create_conversation,
-    update_conversation,
-    list_conversations,
-    get_conversation,
-    delete_conversation,
-)
+from ..database.connection import conversations_collection
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
 
@@ -32,18 +29,18 @@ router = APIRouter(prefix="/conversations", tags=["Conversations"])
 class MessageIn(BaseModel):
     role:        str
     content:     str
-    tool_calls:  list  = []
+    tool_calls:  list = []
     timestamp:   Optional[str] = None
 
 
 class ConversationCreate(BaseModel):
-    title:    Optional[str]       = None   # auto-generated if omitted
-    messages: list[MessageIn]     = []
+    title:    Optional[str]   = None   # auto-generated if omitted
+    messages: list[MessageIn] = []
 
 
 class ConversationUpdate(BaseModel):
     messages: list[MessageIn]
-    title:    Optional[str] = None         # pass to rename
+    title:    Optional[str] = None      # pass to rename
 
 
 class ConversationSummary(BaseModel):
@@ -63,13 +60,11 @@ def _now() -> str:
     return datetime.now().isoformat()
 
 
-def _make_title(messages: list) -> str:
+def _make_title(messages: list[MessageIn]) -> str:
     """Auto-title from first user message (max 60 chars)."""
     for m in messages:
-        role = m.role if hasattr(m, "role") else m.get("role", "")
-        content = m.content if hasattr(m, "content") else m.get("content", "")
-        if role == "user" and content:
-            return content[:60] + ("…" if len(content) > 60 else "")
+        if m.role == "user" and m.content:
+            return m.content[:60] + ("…" if len(m.content) > 60 else "")
     return "New conversation"
 
 
@@ -89,57 +84,64 @@ def _msgs_to_list(messages: list[MessageIn]) -> list[dict]:
 # ── Endpoints ─────────────────────────────────────────────────────
 
 @router.post("/", response_model=ConversationSummary, status_code=201)
-def create(body: ConversationCreate):
-    conv_id  = str(uuid.uuid4())
-    now      = _now()
-    title    = body.title or _make_title(body.messages) or "New conversation"
-    msgs     = _msgs_to_list(body.messages)
+async def create(body: ConversationCreate):
+    conv_id = str(uuid.uuid4())
+    now     = _now()
+    title   = body.title or _make_title(body.messages) or "New conversation"
 
-    create_conversation(conv_id, title, msgs, now)
+    doc = {
+        "id":         conv_id,
+        "title":      title,
+        "messages":   _msgs_to_list(body.messages),
+        "created_at": now,
+        "updated_at": now,
+    }
+    await conversations_collection.insert_one(doc)
 
-    return ConversationSummary(
-        id=conv_id, title=title,
-        created_at=now, updated_at=now,
-    )
+    return ConversationSummary(id=conv_id, title=title, created_at=now, updated_at=now)
 
 
 @router.get("/", response_model=list[ConversationSummary])
-def list_all():
-    return list_conversations()
+async def list_all():
+    cursor = conversations_collection.find(
+        {}, {"_id": 0, "messages": 0}
+    ).sort("updated_at", -1)
+    return await cursor.to_list(length=500)
 
 
 @router.get("/{conv_id}", response_model=ConversationFull)
-def get_one(conv_id: str):
-    conv = get_conversation(conv_id)
+async def get_one(conv_id: str):
+    conv = await conversations_collection.find_one({"id": conv_id}, {"_id": 0})
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
 
 
 @router.patch("/{conv_id}", response_model=ConversationSummary)
-def update(conv_id: str, body: ConversationUpdate):
-    now  = _now()
-    msgs = _msgs_to_list(body.messages)
+async def update(conv_id: str, body: ConversationUpdate):
+    now    = _now()
+    update_fields = {
+        "messages":   _msgs_to_list(body.messages),
+        "updated_at": now,
+    }
+    # Update title if explicitly provided, otherwise auto-title from messages
+    update_fields["title"] = body.title or _make_title(body.messages)
 
-    # Auto-update title if not provided
-    title = body.title or _make_title(body.messages)
-
-    ok = update_conversation(conv_id, msgs, title, now)
-    if not ok:
+    result = await conversations_collection.update_one(
+        {"id": conv_id}, {"$set": update_fields}
+    )
+    if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    conv = get_conversation(conv_id)
-    return ConversationSummary(
-        id=conv["id"],
-        title=conv["title"],
-        created_at=conv["created_at"],
-        updated_at=conv["updated_at"],
+    conv = await conversations_collection.find_one(
+        {"id": conv_id}, {"_id": 0, "messages": 0}
     )
+    return ConversationSummary(**conv)
 
 
 @router.delete("/{conv_id}")
-def delete(conv_id: str):
-    ok = delete_conversation(conv_id)
-    if not ok:
+async def delete(conv_id: str):
+    result = await conversations_collection.delete_one({"id": conv_id})
+    if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"deleted": conv_id}

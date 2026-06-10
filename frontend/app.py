@@ -1,21 +1,24 @@
 """
 MOF Analysis Assistant — Streamlit interface with persistent conversation history.
 
-Conversations are saved to the FastAPI backend (SQLite) so they survive
+Conversations are saved to the FastAPI backend (MongoDB Atlas) so they survive
 page refreshes and server restarts — exactly like ChatGPT / Claude.
 
 Flow
 ----
 - App load         → GET /conversations/       → populate sidebar list
-- First reply      → POST /conversations/      → create row in DB, store active_id
+- First reply      → POST /conversations/       → create row in DB, store active_id
 - Every reply      → PATCH /conversations/{id} → update messages in DB
 - Click sidebar    → GET  /conversations/{id}  → restore full message list
-- New Chat button  → clear state, active_id = None (no save needed — already saved live)
+- New Chat button  → clear state, active_id = None
 - Delete button    → DELETE /conversations/{id}
 """
+import json
 import os
 from datetime import datetime
 
+import altair as alt
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -27,36 +30,34 @@ st.set_page_config(
     layout="wide",
 )
 
-# ── Custom CSS ────────────────────────────────────────────────────
+# ── Custom CSS — warm cream palette ───────────────────────────────
 st.markdown("""
 <style>
 /* ── Base ── */
 .stApp {
     background-color: #f5f4ef;
     font-family: "Söhne", ui-sans-serif, system-ui, sans-serif;
-    color: #1a1a1a;
+    color: #2b2b2b;
 }
 
 /* ── Sidebar ── */
 [data-testid="stSidebar"] {
     background-color: #eeece3 !important;
-    border-right: 1px solid #d9d6cb !important;
+    border-right: 1px solid #ddd9cc !important;
 }
 [data-testid="stSidebar"] * {
-    color: #1a1a1a !important;
+    color: #2b2b2b !important;
 }
-
-/* ── Sidebar title ── */
 [data-testid="stSidebar"] h1 {
-    font-size: 1.1rem !important;
+    font-size: 1.15rem !important;
     font-weight: 700 !important;
-    color: #1a1a1a !important;
-    -webkit-text-fill-color: #1a1a1a !important;
+    color: #2b2b2b !important;
+    -webkit-text-fill-color: #2b2b2b !important;
 }
 
 /* ── Main title ── */
 .stApp h1 {
-    font-size: 1.8rem !important;
+    font-size: 1.85rem !important;
     font-weight: 700 !important;
     color: #cc5500 !important;
     -webkit-text-fill-color: #cc5500 !important;
@@ -65,53 +66,55 @@ st.markdown("""
 /* ── Chat messages ── */
 [data-testid="stChatMessage"] {
     background-color: #ffffff !important;
-    border: 1px solid #e5e3db !important;
-    border-radius: 12px !important;
-    margin-bottom: 8px !important;
-    padding: 12px 16px !important;
-    color: #1a1a1a !important;
+    border: 1px solid #e7e4d9 !important;
+    border-radius: 14px !important;
+    margin-bottom: 10px !important;
+    padding: 14px 18px !important;
+    color: #2b2b2b !important;
 }
 [data-testid="stChatMessage"] p,
 [data-testid="stChatMessage"] li,
-[data-testid="stChatMessage"] span {
-    color: #1a1a1a !important;
+[data-testid="stChatMessage"] span,
+[data-testid="stChatMessage"] td,
+[data-testid="stChatMessage"] th {
+    color: #2b2b2b !important;
 }
-
-/* User message slightly different */
+/* User message — soft warm tint */
 [data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
-    background-color: #fff8f0 !important;
-    border-color: #f0cba8 !important;
+    background-color: #fbf4ec !important;
+    border-color: #f0d3b5 !important;
 }
 
 /* ── Chat input ── */
 [data-testid="stChatInput"] {
     background-color: #ffffff !important;
-    border: 1.5px solid #d9d6cb !important;
+    border: 1.5px solid #ddd9cc !important;
     border-radius: 16px !important;
 }
 [data-testid="stChatInput"] textarea {
-    color: #1a1a1a !important;
+    color: #2b2b2b !important;
     background: transparent !important;
 }
 
 /* ── Buttons ── */
 .stButton > button {
     background-color: #ffffff !important;
-    border: 1px solid #d9d6cb !important;
-    color: #1a1a1a !important;
-    border-radius: 8px !important;
+    border: 1px solid #ddd9cc !important;
+    color: #2b2b2b !important;
+    border-radius: 9px !important;
     font-size: 0.85rem !important;
     transition: background 0.15s ease;
 }
 .stButton > button:hover {
-    background-color: #e8e6de !important;
+    background-color: #ece9df !important;
+    border-color: #cdc8b8 !important;
 }
-
 /* Primary (New Chat) button */
 .stButton > button[kind="primary"] {
     background-color: #cc5500 !important;
     border: none !important;
     color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
     font-weight: 600 !important;
     border-radius: 10px !important;
 }
@@ -119,22 +122,37 @@ st.markdown("""
     background-color: #b34a00 !important;
 }
 
-/* ── Divider ── */
-hr {
-    border-color: #d9d6cb !important;
-}
+/* ── Divider & captions ── */
+hr { border-color: #ddd9cc !important; }
+.stCaption, small { color: #6b675c !important; }
 
-/* ── Captions ── */
-.stCaption, small {
-    color: #6b6b6b !important;
-}
-
-/* ── Expander ── */
+/* ── Expander ("Tools used") ── */
 [data-testid="stExpander"] {
     background: #ffffff !important;
-    border: 1px solid #e5e3db !important;
+    border: 1px solid #e7e4d9 !important;
+    border-radius: 10px !important;
+}
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] p,
+[data-testid="stExpander"] span {
+    color: #2b2b2b !important;
+}
+
+/* ── Code blocks (tool args/results) — dark text on warm surface ── */
+[data-testid="stCode"], pre, code {
+    background-color: #f3f1e8 !important;
+    color: #2b2b2b !important;
+    border: 1px solid #e7e4d9 !important;
     border-radius: 8px !important;
 }
+[data-testid="stCode"] * , pre * , code * {
+    color: #2b2b2b !important;
+    -webkit-text-fill-color: #2b2b2b !important;
+}
+
+/* ── Status alerts readable on cream ── */
+[data-testid="stAlert"] { color: #2b2b2b !important; }
+[data-testid="stAlert"] * { color: #2b2b2b !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -170,6 +188,19 @@ def refresh_conv_list():
     st.session_state.conv_list = data if ok else []
 
 
+def _serialise_messages(messages: list) -> list:
+    """Strip any non-serialisable keys before sending to the backend."""
+    return [
+        {
+            "role":       m["role"],
+            "content":    m["content"],
+            "tool_calls": m.get("tool_calls", []),
+            "timestamp":  datetime.utcnow().isoformat(),
+        }
+        for m in messages
+    ]
+
+
 def save_new_conversation():
     """Called after the FIRST assistant reply — creates the DB row."""
     ok, data = _api(
@@ -189,12 +220,12 @@ def update_active_conversation():
         "PATCH", f"/conversations/{st.session_state.active_id}",
         json={"messages": _serialise_messages(st.session_state.messages)},
     )
+    refresh_conv_list()
 
 
 def load_conversation(conv_id: str):
     ok, data = _api("GET", f"/conversations/{conv_id}")
     if ok:
-        # Restore tool_calls field that the backend stores
         st.session_state.messages = [
             {
                 "role":       m["role"],
@@ -212,19 +243,6 @@ def delete_conversation(conv_id: str):
         st.session_state.messages  = []
         st.session_state.active_id = None
     refresh_conv_list()
-
-
-def _serialise_messages(messages: list) -> list:
-    """Strip any non-serialisable keys before sending to the backend."""
-    return [
-        {
-            "role":       m["role"],
-            "content":    m["content"],
-            "tool_calls": m.get("tool_calls", []),
-            "timestamp":  datetime.utcnow().isoformat(),
-        }
-        for m in messages
-    ]
 
 
 # ── Load conversation list once per session ───────────────────────
@@ -311,18 +329,93 @@ if st.session_state.active_id and st.session_state.conv_list:
         when = match.get("updated_at", "")[:16].replace("T", " ")
         st.caption(f"💬 **{match['title']}** · last updated {when}")
 
+
+def _corr_bar_chart(corr: dict, *, target=None, mof=None, caption=None):
+    """Horizontal diverging bar chart of {feature: correlation}, sorted by magnitude."""
+    rows = [
+        {"feature": k, "correlation": v}
+        for k, v in corr.items()
+        if v is not None
+    ]
+    if not rows:
+        return
+    df = pd.DataFrame(rows)
+
+    tgt = (target or "target").replace("_", " ")
+    where = f" · {mof}" if mof and mof != "all" else ""
+    title = f"Correlation with {tgt}{where}"
+
+    chart = (
+        alt.Chart(df)
+        .mark_bar(cornerRadiusEnd=3)
+        .encode(
+            x=alt.X("correlation:Q", title="correlation coefficient"),
+            y=alt.Y("feature:N", sort="-x", title=None),
+            color=alt.condition(
+                alt.datum.correlation >= 0,
+                alt.value("#cc5500"),   # positive → warm orange (theme accent)
+                alt.value("#2a7f8f"),   # negative → teal
+            ),
+            tooltip=[
+                alt.Tooltip("feature:N", title="feature"),
+                alt.Tooltip("correlation:Q", title="correlation", format=".3f"),
+            ],
+        )
+        .properties(height=max(180, 30 * len(df)), title=title)
+        .configure_view(strokeWidth=0)
+        .configure_axis(grid=True, gridColor="#e7e4d9", labelColor="#2b2b2b",
+                        titleColor="#2b2b2b")
+        .configure_title(color="#2b2b2b", fontSize=14)
+    )
+    st.altair_chart(chart, use_container_width=True)
+    st.caption(caption or "🟠 positive correlation · 🔵 negative · longer bar = stronger relationship")
+
+
+def _render_charts(tool_calls: list):
+    """Render a chart for any correlation/importance tool result (chart goes
+    above the assistant's written explanation)."""
+    for tc in tool_calls:
+        name = tc.get("name")
+        res  = tc.get("result") or {}
+
+        if name == "get_correlations":
+            data = res.get("correlations_with_target") or {}
+            if data:
+                _corr_bar_chart(data, target=res.get("target"), mof=res.get("mof_type"))
+
+        elif name == "get_feature_importance":
+            feats = res.get("top_features") or []
+            data = {f["feature"]: f.get("corr") for f in feats if f.get("corr") is not None}
+            if data:
+                _corr_bar_chart(
+                    data, target=res.get("target"), mof=res.get("mof_type"),
+                    caption="Feature importance (by correlation magnitude) · "
+                            "🟠 positive · 🔵 negative",
+                )
+
+
+def _render_tool_calls(tool_calls: list):
+    with st.expander(f"🔧 Tools used ({len(tool_calls)})"):
+        for tc in tool_calls:
+            st.markdown(f"**`{tc['name']}`**")
+            st.code(
+                json.dumps(
+                    {"args": tc.get("args"), "result": tc.get("result")},
+                    indent=2, ensure_ascii=False,
+                ),
+                language="json",
+            )
+
+
 # Render messages
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
+        # Chart first (above the written explanation), then the text, then raw tools
+        if msg["role"] == "assistant" and msg.get("tool_calls"):
+            _render_charts(msg["tool_calls"])
         st.markdown(msg["content"])
         if msg.get("tool_calls"):
-            with st.expander(f"🔧 Tools used ({len(msg['tool_calls'])})"):
-                for tc in msg["tool_calls"]:
-                    st.markdown(f"**`{tc['name']}`**")
-                    st.json(
-                        {"args": tc["args"], "result": tc["result"]},
-                        expanded=False,
-                    )
+            _render_tool_calls(msg["tool_calls"])
 
 
 # ── Send a message ────────────────────────────────────────────────
@@ -354,12 +447,10 @@ def send(user_text: str):
     )
 
     # ── Persist to DB ─────────────────────────────────────────────
-    # First exchange → create a new conversation row
     if st.session_state.active_id is None:
-        save_new_conversation()
+        save_new_conversation()      # first exchange → create row
     else:
-        # Subsequent exchanges → update existing row
-        update_active_conversation()
+        update_active_conversation()  # subsequent → update row
 
 
 # Handle sidebar example button

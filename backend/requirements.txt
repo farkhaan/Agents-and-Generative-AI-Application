@@ -14,6 +14,11 @@ joblib==1.4.2
 # --- LLM (Gemini) ---
 google-generativeai==0.8.3
 
+# --- Database (MongoDB Atlas) ---
+motor==3.7.1
+dnspython==2.8.0
+python-multipart==0.0.32
+
 # --- Frontend ---
 streamlit==1.41.1
 

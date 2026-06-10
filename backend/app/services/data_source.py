@@ -1,23 +1,49 @@
 """
-DB-less data source.
+MongoDB-backed data source (single source of truth).
 
-Instead of MongoDB, reads the raw lab CSVs in the 'data/' folder, normalizes the
-column names and generates all derived features via compute_derived_features.
-The result is a single pandas DataFrame used by the analytics functions.
+Reads experiment documents from the 'experiments' collection on MongoDB Atlas,
+returns a single pandas DataFrame used by the analytics functions.
 
-The DataFrame is loaded once and cached (lru_cache).
+A SYNCHRONOUS pymongo client is used here (not motor) because get_df() is called
+from synchronous FastAPI endpoints in analysis.py. The async motor client in
+database/connection.py is used separately by the /experiments router.
+
+The DataFrame is loaded once and cached (lru_cache); call reload_dataset() after
+inserting new experiments to refresh it.
+
+The CSV helpers below remain so the one-time seed script (seed_mongo.py) can reuse
+the exact same parsing/feature logic to load the lab CSVs into MongoDB.
 """
 import os
 import glob
 from functools import lru_cache
 
+import numpy as np
 import pandas as pd
+from pymongo import MongoClient
+from dotenv import load_dotenv
 
 from .csv_import import BA_RENAME, BPH_RENAME
 from .preprocessing import compute_derived_features
 
+load_dotenv()
 
-# Location of the data/ folder: overridable via ENV, otherwise resolved relative to the repo root
+MONGO_URL  = os.getenv("MONGO_URL", "mongodb://localhost:27017")
+DB_NAME    = os.getenv("MONGO_DB", "mof_datalab")
+COLLECTION = "experiments"
+
+# Synchronous client/collection for the read path. A short server-selection
+# timeout means analytics endpoints fail fast (instead of hanging ~30s) if Atlas
+# is unreachable.
+_sync_client = MongoClient(MONGO_URL, serverSelectionTimeoutMS=8000)
+sync_collection = _sync_client[DB_NAME][COLLECTION]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CSV helpers — reused by the seed script to populate MongoDB. Not used by the
+# read path anymore.
+# ─────────────────────────────────────────────────────────────────────────────
+
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _DEFAULT_DATA_DIR = os.path.normpath(os.path.join(_THIS_DIR, "..", "..", "..", "data"))
 DATA_DIR = os.getenv("DATA_DIR", _DEFAULT_DATA_DIR)
@@ -33,7 +59,19 @@ def _detect_mof_type(filename: str) -> str | None:
     return None
 
 
-def _load_one(path: str, mof_type: str) -> pd.DataFrame:
+def _to_native(value):
+    """Convert numpy scalars to native Python and NaN/NaT/Inf -> None (BSON-safe)."""
+    if value is None:
+        return None
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and (np.isnan(value) or np.isinf(value)):
+        return None
+    return value
+
+
+def csv_records_for_file(path: str, mof_type: str) -> list[dict]:
+    """Read one lab CSV and return a list of BSON-ready experiment dicts."""
     df = pd.read_csv(path)
     # Some headers have leading/trailing spaces ("volume co-modulator ") -> strip them
     df.columns = [c.strip() for c in df.columns]
@@ -46,25 +84,42 @@ def _load_one(path: str, mof_type: str) -> pd.DataFrame:
     df = df[[c for c in keep if c in df.columns]]
     df = df.where(pd.notna(df), None)
 
-    rows = []
+    records = []
     for _, row in df.iterrows():
-        rows.append(compute_derived_features(row.to_dict()))
-    return pd.DataFrame(rows)
+        data = compute_derived_features(row.to_dict())
+        records.append({k: _to_native(v) for k, v in data.items()})
+    return records
 
 
-@lru_cache(maxsize=1)
-def load_dataset() -> pd.DataFrame:
-    """Reads all CSVs and returns a merged DataFrame with derived features."""
-    frames = []
+def load_csv_records() -> list[dict]:
+    """Read every lab CSV in DATA_DIR and return all experiment dicts."""
+    records: list[dict] = []
     for path in sorted(glob.glob(os.path.join(DATA_DIR, "*.csv"))):
         mof_type = _detect_mof_type(path)
         if mof_type is None:
             continue
-        frames.append(_load_one(path, mof_type))
+        records.extend(csv_records_for_file(path, mof_type))
+    return records
 
-    if not frames:
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MongoDB read path
+# ─────────────────────────────────────────────────────────────────────────────
+
+@lru_cache(maxsize=1)
+def load_dataset() -> pd.DataFrame:
+    """Reads all experiments from MongoDB and returns a DataFrame (without _id)."""
+    try:
+        docs = list(sync_collection.find({}, {"_id": 0}))
+    except Exception as e:  # Atlas unreachable / auth error → degrade gracefully
+        print(f">>> data_source: MongoDB read failed ({type(e).__name__}: {e})")
         return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
+
+    if not docs:
+        print(">>> data_source: 'experiments' collection is empty. "
+              "Run `python seed_mongo.py` to load the CSVs into MongoDB.")
+        return pd.DataFrame()
+    return pd.DataFrame(docs)
 
 
 def get_df(mof_type: str | None = None) -> pd.DataFrame:
@@ -78,6 +133,14 @@ def get_df(mof_type: str | None = None) -> pd.DataFrame:
 
 
 def reload_dataset() -> pd.DataFrame:
-    """Clears the cache and reloads (useful during development)."""
+    """Clears the cache and reloads from MongoDB (call after inserting experiments)."""
     load_dataset.cache_clear()
     return load_dataset()
+
+
+def invalidate_cache() -> None:
+    """Drops the cached DataFrame so the next get_df() re-reads from MongoDB.
+
+    Lighter than reload_dataset(): no eager query, the reload happens lazily on
+    the next analytics call. Used by the /experiments write endpoints."""
+    load_dataset.cache_clear()

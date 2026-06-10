@@ -1,0 +1,9 @@
+# Light/cream base theme — guarantees native widgets (st.json, code blocks,
+# expanders) render with dark, readable text instead of leftover white-on-light.
+[theme]
+base = "light"
+primaryColor = "#cc5500"
+backgroundColor = "#f5f4ef"
+secondaryBackgroundColor = "#eeece3"
+textColor = "#1a1a1a"
+font = "sans serif"

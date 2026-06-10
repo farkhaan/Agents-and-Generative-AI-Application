@@ -6,6 +6,7 @@ from ..database.models import ExperimentDocument
 from ..models.experiment import ExperimentCreate, ExperimentRead
 from ..services.preprocessing import compute_derived_features
 from ..services.csv_import import parse_csv
+from ..services.data_source import invalidate_cache
 
 router = APIRouter(prefix="/experiments", tags=["Experiments"])
 
@@ -16,6 +17,7 @@ async def create_experiment(exp: ExperimentCreate):
     data = compute_derived_features(data)
     result = await experiments_collection.insert_one(data)
     data["_id"] = str(result.inserted_id)
+    invalidate_cache()  # so analytics picks up the new experiment
     return data
 
 
@@ -73,6 +75,7 @@ async def import_csv(
         raise HTTPException(400, detail="Can't sparse data from CSV")
 
     result = await experiments_collection.insert_many(records)
+    invalidate_cache()  # so analytics picks up the imported rows
     return {
         "inserted": len(result.inserted_ids),
         "mof_type": mof_type
@@ -91,4 +94,5 @@ async def delete_experiment(exp_id: str):
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Experiment not found")
 
+    invalidate_cache()  # so analytics reflects the deletion
     return {"deleted": exp_id}

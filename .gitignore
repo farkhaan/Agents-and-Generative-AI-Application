@@ -1,20 +1,44 @@
-# Virtual environment
+# Environment variables / secrets
+.env
+.env.*
+!.env.example
+
+# Streamlit secrets (config.toml is committed, secrets are not)
+.streamlit/secrets.toml
+
+# Python virtual environments
 .venv/
 venv/
+env/
 
-# PyCharm
+# Python cache / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test coverage
+.coverage
+htmlcov/
+
+# macOS system files
+.DS_Store
+
+# Windows system files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Logs
+*.log
+
+# IDE settings
+.vscode/
 .idea/
 
-# Python cache
-__pycache__/
-*.pyc
-*.pyo
-
-# Database file (SQLite dev)
-*.db
-
-# Environment secrets
-.env
-
-# Docker volumes
-postgres_data/
+# Claude Code local settings
+.claude/settings.local.json

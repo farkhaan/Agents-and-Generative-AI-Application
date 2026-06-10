@@ -1,8 +1,11 @@
-from fastapi import APIRouter, HTTPException
+import os
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Literal
+from typing import Literal, Optional
 
 from ..services.llm import run_chat
+from ..services.chat_store import log_interaction, get_recent_logs
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -14,6 +17,7 @@ class Message(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[Message]
+    session_id: Optional[str] = None
 
 
 class ToolCall(BaseModel):
@@ -37,4 +41,25 @@ def chat_endpoint(req: ChatRequest):
         raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chat error: {e}")
+
+    # Persist the interaction to MongoDB (never blocks/raises the chat response)
+    question = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+    log_interaction(
+        question=question,
+        reply=out["reply"],
+        tool_calls=out.get("tool_calls", []),
+        session_id=req.session_id,
+        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        message_count=len(msgs),
+    )
+
     return ChatResponse(**out)
+
+
+@router.get("/logs")
+def list_logs(
+    session_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=500),
+):
+    """Returns recent stored chat interactions (newest first)."""
+    return get_recent_logs(session_id=session_id, limit=limit)

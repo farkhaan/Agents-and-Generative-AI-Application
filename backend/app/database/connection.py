@@ -12,3 +12,4 @@ client = AsyncIOMotorClient(MONGO_URL)
 
 db = client["mof_datalab"]
 experiments_collection = db["experiments"]
+conversations_collection = db["conversations"]

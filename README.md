@@ -32,6 +32,20 @@ cp .env.example .env
 ./run.sh
 ```
 
+## Run with Docker (backend + frontend, one command)
+
+```bash
+cp .env.example .env          # fill in GEMINI_API_KEY and MONGO_URL
+docker compose up --build
+```
+
+- frontend → http://localhost:8501
+- backend  → http://localhost:8000
+
+The frontend reaches the backend over the compose network (`BACKEND_URL=http://backend:8000`).
+First run only: if your MongoDB Atlas database is empty, seed it from the lab CSVs with
+`python backend/seed_mongo.py` (reads `data/*.csv`).
+
 ## API endpoints (can also be used directly)
 
 | Method | Path | Description |
