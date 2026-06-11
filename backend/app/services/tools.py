@@ -234,75 +234,6 @@ FEATURE_META = {
 }
 
 
-# ── Correlation method explanations ───────────────────────────────
-CORRELATION_METHODS = {
-    "pearson": {
-        "name": "Pearson correlation",
-        "symbol": "r",
-        "range": "[-1, 1]",
-        "formula": (
-            "r = Σ[(xᵢ - x̄)(yᵢ - ȳ)] / sqrt(Σ(xᵢ-x̄)² * Σ(yᵢ-ȳ)²)\n"
-            "  = cov(X, Y) / (σ_X * σ_Y)"
-        ),
-        "assumption": "Assumes a LINEAR relationship between X and Y. Both variables should be roughly normally distributed.",
-        "sign": "Yes — positive r means both increase together; negative means inverse relationship.",
-        "strength": "r=±1 perfect linear, r=0 no linear relationship.",
-        "best_for": "Raw continuous inputs where a straight-line relationship is expected (e.g. mass vs. concentration before log transforms).",
-        "limitation": "Misses non-linear relationships. Sensitive to outliers. Not appropriate for log-transformed features where the relationship is inherently non-linear in original space.",
-        "when_to_use": "Use when you want to check strict linearity, or compare against Spearman to detect non-linearity (large gap between r_pearson and r_spearman suggests non-linear monotone relationship).",
-    },
-    "spearman": {
-        "name": "Spearman rank correlation",
-        "symbol": "ρ (rho)",
-        "range": "[-1, 1]",
-        "formula": (
-            "ρ = 1 - 6Σdᵢ² / (n(n²-1))\n"
-            "  where dᵢ = rank(xᵢ) - rank(yᵢ)\n"
-            "  Equivalent to Pearson applied to the ranks of X and Y."
-        ),
-        "assumption": "Assumes a MONOTONE relationship (not necessarily linear). No distributional assumptions.",
-        "sign": "Yes — same interpretation as Pearson but for monotone relationships.",
-        "strength": "ρ=±1 perfect monotone relationship, ρ=0 no monotone relationship.",
-        "best_for": (
-            "Log-transformed features (eq_TFA, modulation_effect, etc.) where the relationship is "
-            "monotone but not linear. The default and recommended method for this dataset."
-        ),
-        "limitation": "Still misses non-monotone relationships (e.g. U-shaped curves). Loses information about the magnitude of differences (only uses ranks).",
-        "when_to_use": "Default choice for this MOF dataset. Most derived features are log-transformed, making Spearman more appropriate than Pearson.",
-    },
-    "mutual_info": {
-        "name": "Mutual Information (normalised)",
-        "symbol": "MI_norm",
-        "range": "[0, 1]",
-        "formula": (
-            "MI(X; Y) = Σ p(x,y) * log[p(x,y) / (p(x)*p(y))]\n"
-            "           (sum over all x,y — or integral for continuous)\n"
-            "MI_norm = MI(X; Y) / max(MI scores across all features)\n"
-            "Computed via sklearn.feature_selection.mutual_info_regression\n"
-            "  using k-nearest-neighbours density estimation."
-        ),
-        "assumption": "No assumptions about the form of the relationship. Captures ANY statistical dependency: linear, non-linear, non-monotone.",
-        "sign": "NO — MI is always ≥ 0. It measures the amount of shared information, not direction. A high MI score does not tell you whether increasing X increases or decreases Y.",
-        "strength": "MI=0 means X and Y are statistically independent. Higher = stronger dependency of any kind.",
-        "best_for": (
-            "Detecting non-linear, non-monotone relationships that Pearson/Spearman miss. "
-            "Useful for binary flags (TFA_present, addition_hot, is_likely_large) where "
-            "rank-based methods lose sensitivity."
-        ),
-        "limitation": (
-            "No direction (cannot tell positive vs. negative effect). "
-            "Scores are not comparable across datasets (hence normalised here). "
-            "Requires more data to estimate reliably — noisier on small datasets. "
-            "Cannot produce a full correlation matrix between features."
-        ),
-        "when_to_use": (
-            "Use alongside Spearman to catch non-monotone effects. "
-            "Especially useful for binary/categorical features. "
-            "If MI rank differs significantly from Spearman rank for a feature, "
-            "investigate — it may have a non-monotone effect on the target."
-        ),
-    },
-}
 
 
 
@@ -483,6 +414,160 @@ def tool_get_summary(mof_type: str = None) -> dict:
     return get_summary(mof_type)
 
 
+def tool_compare_experiments(
+    mof_type: str,
+    # Experiment A
+    mass_linker_A: float = None,
+    mass_modulator_A: float = None,
+    volume_co_modulator_A: float = None,
+    volume_linker_solution_A: float = None,
+    volume_zr6_solution_A: float = None,
+    temperature_A: float = None,
+    t_addition_A: float = None,
+    observed_particle_size_A: float = None,
+    observed_pxrd_A: float = None,
+    # Experiment B
+    mass_linker_B: float = None,
+    mass_modulator_B: float = None,
+    volume_co_modulator_B: float = None,
+    volume_linker_solution_B: float = None,
+    volume_zr6_solution_B: float = None,
+    temperature_B: float = None,
+    t_addition_B: float = None,
+    observed_particle_size_B: float = None,
+    observed_pxrd_B: float = None,
+) -> dict:
+    """
+    Compare two synthesis experiments side-by-side.
+    Computes all derived features for both, diffs them,
+    runs predictions, and returns a structured comparison
+    for the LLM to explain.
+    """
+    import pandas as pd
+
+    def _build(mof, mass_l, mass_m, vol_co, vol_l, vol_z, temp, t_add):
+        raw = {
+            "mof_type": mof,
+            "mass_linker": mass_l,
+            "mass_ba":  mass_m if mof == "BA"  else None,
+            "mass_bph": mass_m if mof == "BPh" else None,
+            "volume_co_modulator":    vol_co,
+            "volume_linker_solution": vol_l,
+            "volume_zr6_solution":    vol_z,
+            "temperature": temp,
+            "t_addition":  t_add,
+        }
+        return compute_derived_features(raw)
+
+    data_A = _build(mof_type, mass_linker_A, mass_modulator_A,
+                    volume_co_modulator_A, volume_linker_solution_A,
+                    volume_zr6_solution_A, temperature_A, t_addition_A)
+    data_B = _build(mof_type, mass_linker_B, mass_modulator_B,
+                    volume_co_modulator_B, volume_linker_solution_B,
+                    volume_zr6_solution_B, temperature_B, t_addition_B)
+
+    # ── Predict for both ──────────────────────────────────────────
+    def _predict(data, tgt):
+        try:
+            p = get_predictor(mof_type, tgt)
+            row = {f: data.get(f, np.nan) for f in p.feature_names}
+            X = pd.DataFrame([row])[p.feature_names]
+            return round(float(p.predict(X)[0]), 3)
+        except Exception:
+            return None
+
+    pred_ps_A  = _predict(data_A, "particle_size_nm")
+    pred_ps_B  = _predict(data_B, "particle_size_nm")
+    pred_pxrd_A = _predict(data_A, "pxrd_ratio")
+    pred_pxrd_B = _predict(data_B, "pxrd_ratio")
+
+    # ── Feature diff ──────────────────────────────────────────────
+    numeric_keys = [
+        k for k in set(list(data_A.keys()) + list(data_B.keys()))
+        if k not in ("mof_type", "mass_ba", "mass_bph")
+    ]
+
+    feature_diff = {}
+    for k in sorted(numeric_keys):
+        va = data_A.get(k)
+        vb = data_B.get(k)
+        try:
+            fa, fb = float(va), float(vb)
+            if np.isnan(fa) and np.isnan(fb):
+                continue
+            delta = None if (np.isnan(fa) or np.isnan(fb)) else round(fb - fa, 5)
+            pct   = None
+            if delta is not None and abs(fa) > 1e-9:
+                pct = round(delta / abs(fa) * 100, 1)
+            meta = FEATURE_META.get(k, {})
+            feature_diff[k] = {
+                "A": round(fa, 5) if not np.isnan(fa) else None,
+                "B": round(fb, 5) if not np.isnan(fb) else None,
+                "delta": delta,
+                "pct_change": pct,
+                "label": meta.get("label", k),
+                "controllable": bool(meta.get("controllable", True)),
+            }
+        except (TypeError, ValueError):
+            continue
+
+    # ── Top diverging features (sorted by |pct_change|) ──────────
+    ranked = sorted(
+        [(k, v) for k, v in feature_diff.items()
+         if v["pct_change"] is not None and v["A"] != v["B"]],
+        key=lambda x: abs(x[1]["pct_change"]),
+        reverse=True,
+    )
+    top_diverging = [
+        {"feature": k, **v} for k, v in ranked[:10]
+    ]
+
+    # ── Raw inputs summary ────────────────────────────────────────
+    raw_inputs = {
+        "A": {
+            "mof_type": mof_type,
+            "mass_linker_mg": mass_linker_A,
+            "mass_modulator_g": mass_modulator_A,
+            "volume_co_modulator_uL": volume_co_modulator_A,
+            "volume_linker_solution_mL": volume_linker_solution_A,
+            "volume_zr6_solution_mL": volume_zr6_solution_A,
+            "temperature_C": temperature_A,
+            "t_addition_C": t_addition_A,
+        },
+        "B": {
+            "mof_type": mof_type,
+            "mass_linker_mg": mass_linker_B,
+            "mass_modulator_g": mass_modulator_B,
+            "volume_co_modulator_uL": volume_co_modulator_B,
+            "volume_linker_solution_mL": volume_linker_solution_B,
+            "volume_zr6_solution_mL": volume_zr6_solution_B,
+            "temperature_C": temperature_B,
+            "t_addition_C": t_addition_B,
+        },
+    }
+
+    return {
+        "mof_type": mof_type,
+        "raw_inputs": raw_inputs,
+        "predictions": {
+            "A": {"particle_size_nm": pred_ps_A,  "pxrd_ratio": pred_pxrd_A},
+            "B": {"particle_size_nm": pred_ps_B,  "pxrd_ratio": pred_pxrd_B},
+            "delta": {
+                "particle_size_nm": round(pred_ps_B - pred_ps_A, 2)
+                    if pred_ps_A and pred_ps_B else None,
+                "pxrd_ratio": round(pred_pxrd_B - pred_pxrd_A, 3)
+                    if pred_pxrd_A and pred_pxrd_B else None,
+            },
+        },
+        "observed": {
+            "A": {"particle_size_nm": observed_particle_size_A, "pxrd_ratio": observed_pxrd_A},
+            "B": {"particle_size_nm": observed_particle_size_B, "pxrd_ratio": observed_pxrd_B},
+        },
+        "top_diverging_features": top_diverging,
+        "all_feature_diff": feature_diff,
+    }
+
+
 def tool_get_correlations(mof_type: str = None, target: str = "particle_size_nm",
                           method: str = "spearman") -> dict:
     """
@@ -496,37 +581,6 @@ def tool_get_correlations(mof_type: str = None, target: str = "particle_size_nm"
 def tool_get_feature_importance(mof_type: str = None, target: str = "particle_size_nm",
                                 top_n: int = 10, method: str = "spearman") -> dict:
     return get_feature_importance(mof_type, target, top_n, method)
-
-
-def tool_get_correlation_methods(method: str = None) -> dict[str, Any]:
-    """
-    Explains Pearson, Spearman, and Mutual Information correlation methods:
-    formula, assumptions, sign, range, best use case, and limitations.
-    Also provides guidance on which method to use for this MOF dataset.
-    """
-    if method:
-        key = method.lower().replace(" ", "_").replace("-", "_")
-        if key in ("mi", "mutual_information", "mutual_info"):
-            key = "mutual_info"
-        if key not in CORRELATION_METHODS:
-            return {
-                "error": f"Unknown method '{method}'. Valid options: pearson, spearman, mutual_info",
-                "available": list(CORRELATION_METHODS.keys()),
-            }
-        return {key: CORRELATION_METHODS[key]}
-
-    result: dict[str, Any] = dict(CORRELATION_METHODS)
-    result["_comparison"] = {
-        "has_sign": {"pearson": True, "spearman": True, "mutual_info": False},
-        "detects_nonlinear": {"pearson": False, "spearman": "monotone only", "mutual_info": True},
-        "range": {"pearson": "[-1, 1]", "spearman": "[-1, 1]", "mutual_info": "[0, 1] normalised"},
-        "recommended_for_this_dataset": (
-            "spearman — most features are log-transformed so relationships are monotone non-linear. "
-            "Use mutual_info as a complement to catch non-monotone effects, especially for binary flags. "
-            "Use pearson only to explicitly test linearity assumptions."
-        ),
-    }
-    return result
 
 
 def tool_get_feature_info(feature_name: str = None) -> dict:
@@ -692,13 +746,13 @@ data = {data_json}
 
 # ── Registry: name -> function ────────────────────────────────────
 TOOL_REGISTRY = {
-    "predict_target": tool_predict_target,
-    "get_summary": tool_get_summary,
-    "get_correlations": tool_get_correlations,
+    "predict_target":       tool_predict_target,
+    "get_summary":          tool_get_summary,
+    "compare_experiments":  tool_compare_experiments,
+    "get_correlations":     tool_get_correlations,
     "get_feature_importance": tool_get_feature_importance,
-    "get_feature_info": tool_get_feature_info,
-    "get_correlation_methods": tool_get_correlation_methods,
-    "generate_plot_code": tool_generate_plot_code,
+    "get_feature_info":     tool_get_feature_info,
+    "generate_plot_code":   tool_generate_plot_code,
 }
 
 
@@ -740,6 +794,42 @@ TOOL_SPECS = [
                 "mof_type": {"type": "string", "enum": ["BA", "BPh"],
                              "description": "Optional filter; if left empty, all data is used"},
             },
+        },
+    },
+    {
+        "name": "compare_experiments",
+        "description": (
+            "Compares two MOF synthesis experiments side-by-side. "
+            "Computes all derived features for both, diffs them, runs predictions for both, "
+            "and returns the top diverging features ranked by % change. "
+            "Use when the user asks 'why are these two experiments different', "
+            "'compare experiment A vs B', or 'I ran two syntheses and got different results — why?'. "
+            "Observed particle size and PXRD ratio are optional but help the LLM explain discrepancies."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mof_type": {"type": "string", "enum": ["BA", "BPh"]},
+                "mass_linker_A":             {"type": "number", "description": "Linker mass (mg) — experiment A"},
+                "mass_modulator_A":          {"type": "number", "description": "Modulator mass (g) — experiment A"},
+                "volume_co_modulator_A":     {"type": "number", "description": "TFA volume (µL) — experiment A"},
+                "volume_linker_solution_A":  {"type": "number", "description": "Linker solution volume (mL) — experiment A"},
+                "volume_zr6_solution_A":     {"type": "number", "description": "Zr6 solution volume (mL) — experiment A"},
+                "temperature_A":             {"type": "number", "description": "Reaction temperature (°C) — experiment A"},
+                "t_addition_A":              {"type": "number", "description": "Addition temperature (°C) — experiment A"},
+                "observed_particle_size_A":  {"type": "number", "description": "Measured particle size (nm) — experiment A (optional)"},
+                "observed_pxrd_A":           {"type": "number", "description": "Measured PXRD ratio — experiment A (optional)"},
+                "mass_linker_B":             {"type": "number", "description": "Linker mass (mg) — experiment B"},
+                "mass_modulator_B":          {"type": "number", "description": "Modulator mass (g) — experiment B"},
+                "volume_co_modulator_B":     {"type": "number", "description": "TFA volume (µL) — experiment B"},
+                "volume_linker_solution_B":  {"type": "number", "description": "Linker solution volume (mL) — experiment B"},
+                "volume_zr6_solution_B":     {"type": "number", "description": "Zr6 solution volume (mL) — experiment B"},
+                "temperature_B":             {"type": "number", "description": "Reaction temperature (°C) — experiment B"},
+                "t_addition_B":              {"type": "number", "description": "Addition temperature (°C) — experiment B"},
+                "observed_particle_size_B":  {"type": "number", "description": "Measured particle size (nm) — experiment B (optional)"},
+                "observed_pxrd_B":           {"type": "number", "description": "Measured PXRD ratio — experiment B (optional)"},
+            },
+            "required": ["mof_type"],
         },
     },
     {
@@ -811,26 +901,6 @@ TOOL_SPECS = [
                 "feature_name": {
                     "type": "string",
                     "description": "Name of the feature to explain (e.g. 'regime_score', 'acidity_score'). Leave empty to get all features.",
-                },
-            },
-        },
-    },
-    {
-        "name": "get_correlation_methods",
-        "description": (
-            "Explains the three correlation methods: Pearson, Spearman, and Mutual Information. "
-            "Returns formula, assumptions, sign interpretation, range, best use case, and limitations. "
-            "Use when the user asks 'what is Spearman', 'difference between Pearson and Spearman', "
-            "'what is mutual information', 'which correlation method should I use', "
-            "or any question about how correlations are computed or interpreted."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "method": {
-                    "type": "string",
-                    "enum": ["pearson", "spearman", "mutual_info"],
-                    "description": "Specific method to explain. Leave empty to get all three with a comparison.",
                 },
             },
         },
