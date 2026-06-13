@@ -13,7 +13,10 @@ import anthropic
 
 from .preprocessing import compute_derived_features
 from .predictor import get_predictor
-from .analysis import get_summary, get_correlations, get_feature_importance, get_available_columns
+from .analysis import (get_summary, get_correlations, get_feature_importance,
+                        get_available_columns, compare_factor_importance,
+                        analyze_interaction, compute_pdp_grid,
+                        suggest_synthesis_conditions)
 from .validators import normalize_mof_type
 from .data_source import get_df
 
@@ -614,15 +617,34 @@ def tool_generate_plot_code(
     columns: list = None,
 ) -> dict:
     """
-    Generates ready-to-run Python plotting code using Claude API.
+    Generates ready-to-run, self-contained Python plotting code using Claude API.
 
-    - Fetches real data from MongoDB (up to 300 rows) and embeds it as
-      pd.DataFrame(data) so the generated code is self-contained.
-    - Discovers all available columns dynamically — raw inputs, derived features,
-      targets, log-targets — no hardcoded column lists.
-    - user_request carries the free-form intent (e.g. "annotate points where
-      regime_score > 0.8", "log scale on y", "highlight outliers") so Claude
-      can include that logic directly in the generated code.
+    Supported plot_type values:
+      scatter             — X vs Y scatter, colored by mof_type or feature
+      correlation_heatmap — full Spearman correlation matrix heatmap
+      feature_importance  — horizontal diverging bar chart of correlations
+      distribution        — histograms for raw inputs, derived features, targets, log-targets
+      pairplot            — seaborn pairplot for selected features
+      boxplot             — boxplot + stripplot per MOF type
+      pdp                 — Partial Dependence Plot: marginal effect of one feature on target,
+                            averaged across all observations. Call compute_pdp_grid first and
+                            pass its output via user_request.
+      ice                 — Individual Conditional Expectation: one curve per observation +
+                            PDP mean overlay. Reveals heterogeneity hidden by PDP averaging.
+                            Call compute_pdp_grid first and pass its output via user_request.
+      interaction_heatmap — 2D grid: feature_x vs feature_y bins, color = mean predicted target.
+                            Shows interaction visually without needing a model.
+      conditional_scatter — Scatter of feature vs target, faceted or colored by condition bins
+                            derived from analyze_interaction output.
+
+    Behavior:
+      - Fetches real data from MongoDB (up to 300 rows), embeds as pd.DataFrame(data).
+      - Discovers all columns dynamically — no hardcoded feature lists.
+      - user_request carries free-form intent passed directly to inner Claude API call,
+        which generates the final Python code. Examples: "annotate points where
+        regime_score > 0.8", "ice curves colored by TFA_present", "log scale on y-axis".
+      - For pdp/ice: paste compute_pdp_grid JSON output into user_request so Claude
+        has the precomputed grid and prediction data to plot.
     """
     import pandas as pd
 
@@ -662,7 +684,7 @@ Generate a single, complete, self-contained Python script that:
 1. Creates a DataFrame from the embedded data below (use `pd.DataFrame(data)` exactly).
 2. Produces a high-quality {plot_type} plot using matplotlib and/or seaborn.
 3. Uses these exact colours: BA="#cc5500", BPh="#2a7f8f", positive correlation="#cc5500", negative="#2a7f8f".
-4. Has a clean grid (gridcolor="#e7e4d9"), tight layout, and a descriptive title.
+4. Has a clean grid (color="#e7e4d9"), tight layout, and a descriptive title.
 5. Ends with plt.show().
 
 PARAMETERS:
@@ -681,48 +703,90 @@ AVAILABLE COLUMNS (from MongoDB, grouped by type):
 Column stats (for context):
 {col_stats}
 
-RULES:
-- The data variable must be defined exactly as: data = <paste the records list>
+STRICT RULES:
+- Output ONLY valid Python code. No markdown, no explanations, no comments outside code.
+- Every opened bracket/brace/parenthesis MUST be closed on the same or a later line.
+- For dict literals use: palette = dict(BA="#cc5500", BPh="#2a7f8f") OR put on one line.
+- The data variable must be assigned as: data = <the list>
 - Then: df = pd.DataFrame(data)
-- If mof_type filter is specified, filter with: df = df[df["mof_type"] == "{mof_type}"]
-- For distribution plots: show raw inputs, derived features, targets, AND log-targets — use subplots.
-- For scatter: if user_request mentions annotations, highlights, or marking specific points, include that logic.
-- For correlation_heatmap: compute corr() on numeric columns, use seaborn heatmap with diverging palette.
-- For feature_importance: compute spearman correlations with {target} and plot horizontal bar chart.
-- For pairplot: use the most relevant columns (targets + top 3-4 features).
-- For boxplot: compare distributions across mof_type groups.
-- Always import: pandas, matplotlib.pyplot, numpy. Import seaborn only if used.
-- Do NOT include any explanation outside the code. Output ONLY the Python script.
+- If mof_type filter is specified: df = df[df["mof_type"] == "{mof_type}"]
+- For conditional_scatter or interaction_heatmap: bin a continuous feature with pd.qcut/pd.cut,
+  use scatter colored by bins or a pivot heatmap with seaborn.heatmap.
+- For scatter: if user_request mentions annotations, highlights, or bins, include that logic.
+- For correlation_heatmap: compute corr() on numeric columns, seaborn heatmap with diverging palette.
+- For feature_importance: compute spearman correlations with {target}, horizontal bar chart.
+- For pdp/ice: use the grid and prediction arrays passed in user_request.
+- Always import: pandas as pd, matplotlib.pyplot as plt, numpy as np. Import seaborn as sns only if used.
+- Do NOT wrap output in triple backticks. Start directly with import statements.
 
 EMBEDDED DATA (first {n_rows} rows):
 data = {data_json}
 """
 
-    # ── 4. Call Claude API ─────────────────────────────────────────
+    # ── 4. Call Claude API with syntax validation + retry ──────────
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key:
         return {"error": "ANTHROPIC_API_KEY not set. Cannot generate plot code."}
 
-    try:
-        client = anthropic.Anthropic(api_key=api_key)
-        response = client.messages.create(
-            # To upgrade to a smarter model, change _CODEGEN_MODEL env var:
-            #   CLAUDE_CODEGEN_MODEL=claude-sonnet-4-6
-            model=_CODEGEN_MODEL,
-            max_tokens=3000,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw_code = response.content[0].text.strip()
-    except Exception as e:
-        return {"error": f"Claude API call failed: {e}"}
-
-    # Strip markdown fences if model wrapped the code
-    if raw_code.startswith("```"):
-        lines = raw_code.split("\n")
-        raw_code = "\n".join(
+    def _strip_fences(code: str) -> str:
+        """Remove markdown code fences if model added them."""
+        lines = code.strip().split("\n")
+        return "\n".join(
             line for line in lines
             if not line.strip().startswith("```")
         ).strip()
+
+    def _validate_syntax(code: str) -> tuple[bool, str]:
+        """Returns (is_valid, error_message)."""
+        try:
+            compile(code, "<string>", "exec")
+            return True, ""
+        except SyntaxError as e:
+            return False, str(e)
+
+    client = anthropic.Anthropic(api_key=api_key)
+    raw_code = ""
+    last_error = ""
+
+    for attempt in range(2):  # up to 2 attempts
+        try:
+            messages = [{"role": "user", "content": prompt}]
+            if attempt > 0 and last_error:
+                # Second attempt: tell Claude what went wrong
+                messages.append({
+                    "role": "assistant",
+                    "content": raw_code,
+                })
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"The code above has a syntax error: {last_error}\n"
+                        "Fix it and return ONLY the corrected Python code, "
+                        "no markdown fences, no explanation."
+                    ),
+                })
+
+            response = client.messages.create(
+                model=_CODEGEN_MODEL,
+                max_tokens=3000,
+                messages=messages,
+            )
+            raw_code = _strip_fences(response.content[0].text)
+        except Exception as e:
+            return {"error": f"Claude API call failed: {e}"}
+
+        valid, error_msg = _validate_syntax(raw_code)
+        if valid:
+            break
+        last_error = error_msg
+
+    # Final syntax check — return error with code so user can see what went wrong
+    valid, error_msg = _validate_syntax(raw_code)
+    if not valid:
+        return {
+            "error": f"Generated code has syntax error after retry: {error_msg}",
+            "raw_code": raw_code,
+        }
 
     return {
         "plot_type": plot_type,
@@ -744,15 +808,120 @@ data = {data_json}
     }
 
 
+def tool_compare_factor_importance(
+    targets: list = None,
+    features: list = None,
+    mof_type: str = None,
+    top_n: int = 10,
+    method: str = "spearman",
+) -> dict:
+    """
+    Compare which features matter more for particle size vs PXRD ratio,
+    across BA and BPh separately, with cross-type difference analysis.
+    """
+    return compare_factor_importance(
+        targets=targets,
+        features=features,
+        mof_type=mof_type,
+        top_n=top_n,
+        method=method,
+    )
+
+
+def tool_analyze_interaction(
+    feature_primary: str,
+    feature_conditions: list,
+    target: str = "particle_size_nm",
+    mof_type: str = None,
+    n_bins: int = 3,
+    method: str = "spearman",
+) -> dict:
+    """
+    Analyze how the effect of feature_primary changes depending on
+    condition features. Binary conditions auto-detected and split into 2 groups.
+    Returns spearman, pearson, and MI for each bin/group.
+    """
+    return analyze_interaction(
+        feature_primary=feature_primary,
+        feature_conditions=feature_conditions,
+        target=target,
+        mof_type=mof_type,
+        n_bins=n_bins,
+        method=method,
+    )
+
+
+def tool_compute_pdp_grid(
+    mof_type: str,
+    target: str,
+    feature: str,
+    n_points: int = 20,
+) -> dict:
+    """
+    Compute PDP and ICE grid data for a feature using the actual sklearn model.
+    Returns structured data for generate_plot_code to visualize.
+    Call this first, then call generate_plot_code with plot_type="pdp" or "ice".
+    """
+    return compute_pdp_grid(
+        mof_type=mof_type,
+        target=target,
+        feature=feature,
+        n_points=n_points,
+    )
+
+
+def tool_suggest_synthesis_conditions(
+    target_value: float,
+    target: str = "particle_size_nm",
+    mof_type: str = "BA",
+    tolerance: float = 0.20,
+    n_suggestions: int = 5,
+    n_samples: int = 2000,
+    constraints: dict = None,
+) -> dict:
+    """
+    Suggest synthesis conditions predicted to yield a desired target value.
+
+    Uses Latin Hypercube Sampling (n_samples combinations) over the 7-dimensional
+    raw input space, predicts each with the trained model, filters within ±tolerance,
+    and returns the top n_suggestions ranked by closeness to target_value.
+
+    Each suggestion includes:
+      - raw_inputs: the actual synthesis recipe (mass, volumes, temperature)
+      - predicted_value: model prediction for that recipe
+      - why: 3-layer explanation:
+          Layer 1 regime  — regime_score, is_likely_large, regime label
+          Layer 2 drivers — key features with value, training_median,
+                            percentile_in_training, level_in_training
+          Layer 3 reliability — in_training_range, out_of_range_features, confidence
+
+    constraints: optional dict to restrict search space, e.g.
+      {"temperature": [80, 100], "volume_co_modulator": [0, 0]}
+      Claude should build this from user's natural language constraints.
+    """
+    return suggest_synthesis_conditions(
+        target_value=target_value,
+        target=target,
+        mof_type=mof_type,
+        tolerance=tolerance,
+        n_suggestions=n_suggestions,
+        n_samples=n_samples,
+        constraints=constraints,
+    )
+
+
 # ── Registry: name -> function ────────────────────────────────────
 TOOL_REGISTRY = {
-    "predict_target":       tool_predict_target,
-    "get_summary":          tool_get_summary,
-    "compare_experiments":  tool_compare_experiments,
-    "get_correlations":     tool_get_correlations,
-    "get_feature_importance": tool_get_feature_importance,
-    "get_feature_info":     tool_get_feature_info,
-    "generate_plot_code":   tool_generate_plot_code,
+    "predict_target":                tool_predict_target,
+    "get_summary":                   tool_get_summary,
+    "get_correlations":              tool_get_correlations,
+    "get_feature_importance":        tool_get_feature_importance,
+    "get_feature_info":              tool_get_feature_info,
+    "suggest_synthesis_conditions":  tool_suggest_synthesis_conditions,
+    "compare_factor_importance":     tool_compare_factor_importance,
+    "analyze_interaction":           tool_analyze_interaction,
+    "compute_pdp_grid":              tool_compute_pdp_grid,
+    "generate_plot_code":            tool_generate_plot_code,
 }
 
 
@@ -906,11 +1075,183 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "suggest_synthesis_conditions",
+        "description": (
+            "Suggest synthesis recipes (raw inputs) predicted to yield a desired "
+            "particle size or PXRD ratio. Uses Latin Hypercube Sampling over the 7-dimensional "
+            "input space, predicts each sample with the trained model, and returns the top N "
+            "combinations closest to the target value. "
+            "Each suggestion includes the full recipe (mass, volumes, temperature), "
+            "the predicted value, and a 3-layer 'why' explanation: "
+            "(1) regime context — regime_score and whether large/small particle regime, "
+            "(2) key drivers — which features are driving the prediction, their value vs "
+            "training median, and percentile_in_training, "
+            "(3) reliability — whether inputs are within the training range. "
+            "Use when the user asks 'how do I get 500nm particles', 'what conditions give "
+            "high PXRD ratio', 'suggest a recipe for X', or any inverse/design question. "
+            "Parse any natural language constraints (e.g. 'no TFA', 'max temperature 100°C') "
+            "into the constraints dict before calling."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "target_value": {
+                    "type": "number",
+                    "description": "Desired output value (e.g. 500.0 for 500nm particle size)",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["particle_size_nm", "pxrd_ratio"],
+                    "description": "Target variable to optimise",
+                },
+                "mof_type": {
+                    "type": "string",
+                    "enum": ["BA", "BPh"],
+                    "description": "MOF type (modulator chemistry)",
+                },
+                "tolerance": {
+                    "type": "number",
+                    "description": "Fractional tolerance around target, default 0.20 (±20%). E.g. target=500nm, tolerance=0.20 → keeps 400–600nm predictions.",
+                },
+                "n_suggestions": {
+                    "type": "integer",
+                    "description": "Number of suggestions to return (default 5)",
+                },
+                "n_samples": {
+                    "type": "integer",
+                    "description": (
+                        "Number of Latin Hypercube samples to generate (default 2000). "
+                        "Higher = more thorough search but slower. "
+                        "500 for quick, 5000 for exhaustive."
+                    ),
+                },
+                "constraints": {
+                    "type": "object",
+                    "description": (
+                        "Optional bounds for specific inputs. Keys are input names, "
+                        "values are [min, max] lists. "
+                        "Examples: {'temperature': [80, 100]} limits temperature to 80–100°C. "
+                        "'No TFA' → {'volume_co_modulator': [0, 0]}. "
+                        "Build this from the user's natural language constraints."
+                    ),
+                },
+            },
+            "required": ["target_value"],
+        },
+    },
+    {
+        "name": "compare_factor_importance",
+        "description": (
+            "Compare which features are more important for particle_size_nm vs pxrd_ratio, "
+            "broken down by BA and BPh separately. Also returns cross_type_diff showing which features "
+            "have different effects between BA and BPh. "
+            "Use when the user asks 'which factor matters more for size vs phase', "
+            "'is temperature more important for size or PXRD', "
+            "'how does BA differ from BPh in terms of what drives particle size', "
+            "or any multi-target / multi-type comparison question. "
+            "Supports multiple features at once via the features list parameter."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Targets to compare, default ['particle_size_nm', 'pxrd_ratio']",
+                },
+                "features": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Specific features to compare. If omitted, auto-selects top_n most important features.",
+                },
+                "mof_type": {
+                    "type": "string",
+                    "enum": ["BA", "BPh", "both"],
+                    "description": "MOF type filter. 'both' runs BA and BPh separately and adds cross_type_diff.",
+                },
+                "top_n": {"type": "integer", "description": "Number of features to return (default 10)"},
+                "method": {
+                    "type": "string",
+                    "enum": ["spearman", "pearson", "mutual_info"],
+                    "description": "Correlation method (default spearman)",
+                },
+            },
+        },
+    },
+    {
+        "name": "analyze_interaction",
+        "description": (
+            "Analyze how the effect of a primary feature on the target changes "
+            "depending on the level of one or more condition features. "
+            "Continuous conditions are split into n_bins quantile bins (default 3: low/mid/high). "
+            "Binary conditions (TFA_present, addition_hot, is_likely_large) are auto-detected "
+            "and split into exactly 2 named groups. "
+            "Returns spearman, pearson, AND mutual information for each bin/group, "
+            "plus interaction_strength (how much the correlation varies). "
+            "Use when the user asks 'does temperature matter more at high modulator concentration', "
+            "'how does TFA change the effect of temperature', "
+            "'conditional effect of X on Y given Z', or any interaction question. "
+            "Accepts multiple condition features at once."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "feature_primary": {
+                    "type": "string",
+                    "description": "The feature whose conditional effect to analyze (e.g. 'T_reaction')",
+                },
+                "feature_conditions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of condition features to split by (e.g. ['eq_modulator', 'TFA_present'])",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["particle_size_nm", "pxrd_ratio"],
+                    "description": "Target variable (default particle_size_nm)",
+                },
+                "mof_type": {"type": "string", "enum": ["BA", "BPh"]},
+                "n_bins": {
+                    "type": "integer",
+                    "description": "Number of quantile bins for continuous conditions (default 3). Binary features always use 2 groups.",
+                },
+                "method": {
+                    "type": "string",
+                    "enum": ["spearman", "pearson", "mutual_info"],
+                    "description": "Primary correlation method (default spearman). All 3 methods computed per bin regardless.",
+                },
+            },
+            "required": ["feature_primary", "feature_conditions"],
+        },
+    },
+    {
+        "name": "compute_pdp_grid",
+        "description": (
+            "Compute PDP (Partial Dependence Plot) and ICE (Individual Conditional Expectation) "
+            "grid data for a feature using the actual trained sklearn model. "
+            "PDP shows the average marginal effect of a feature on the target. "
+            "ICE shows one curve per observation — reveals heterogeneity that PDP averages out. "
+            "Call this BEFORE generate_plot_code with plot_type='pdp' or 'ice'. "
+            "The output embeds grid + prediction data that generate_plot_code uses to produce the chart. "
+            "Use when the user asks for a PDP, ICE plot, marginal effect, or 'how does X affect Y according to the model'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "mof_type": {"type": "string", "enum": ["BA", "BPh"], "description": "MOF type"},
+                "target": {"type": "string", "enum": ["particle_size_nm", "pxrd_ratio"]},
+                "feature": {"type": "string", "description": "Feature to compute PDP/ICE for"},
+                "n_points": {"type": "integer", "description": "Grid resolution (default 20)"},
+            },
+            "required": ["mof_type", "target", "feature"],
+        },
+    },
+    {
         "name": "generate_plot_code",
         "description": (
             "Generates ready-to-run, self-contained Python plotting code. "
             "Uses Claude API to write code dynamically based on real MongoDB data (embedded as pd.DataFrame). "
-            "Supports all column types: raw inputs, derived features, targets, log-targets. "
+            "For pdp/ice plots: call compute_pdp_grid first, then pass its output via user_request. "
             "Use when the user asks for a plot, chart, visualization, or Python plotting code. "
             "Pass user_request with any specific intent: annotations, highlights, log scale, marking outliers, etc."
         ),
@@ -919,27 +1260,36 @@ TOOL_SPECS = [
             "properties": {
                 "plot_type": {
                     "type": "string",
-                    "enum": ["scatter", "correlation_heatmap", "feature_importance", "distribution", "pairplot", "boxplot"],
-                    "description": "Type of plot to generate",
+                    "enum": [
+                        "scatter", "correlation_heatmap", "feature_importance",
+                        "distribution", "pairplot", "boxplot",
+                        "pdp", "ice", "interaction_heatmap", "conditional_scatter",
+                    ],
+                    "description": (
+                        "Type of plot. New types: "
+                        "pdp=Partial Dependence Plot, "
+                        "ice=Individual Conditional Expectation curves + PDP mean, "
+                        "interaction_heatmap=2D grid feature_x vs feature_y coloured by predicted target, "
+                        "conditional_scatter=scatter faceted/coloured by condition bins."
+                    ),
                 },
                 "user_request": {
                     "type": "string",
                     "description": (
-                        "Free-form description of what the user wants, e.g. "
-                        "'annotate points where regime_score > 0.8', "
-                        "'show log scale on y-axis', "
-                        "'highlight outliers above 1000 nm', "
-                        "'show distribution of all features including log targets'. "
-                        "This is passed directly to Claude to shape the generated code."
+                        "Free-form description of what the user wants. "
+                        "For pdp/ice: paste the compute_pdp_grid output here so Claude can use the data. "
+                        "Examples: 'annotate points where regime_score > 0.8', "
+                        "'ice curves colored by TFA_present', "
+                        "'interaction heatmap of T_reaction vs eq_modulator for particle_size_nm'."
                     ),
                 },
                 "mof_type": {"type": "string", "enum": ["BA", "BPh"], "description": "Optional MOF type filter"},
-                "feature_x": {"type": "string", "description": "X-axis feature name (auto-chosen if omitted)"},
-                "feature_y": {"type": "string", "description": "Y-axis feature name (auto-chosen if omitted)"},
+                "feature_x": {"type": "string", "description": "X-axis feature name"},
+                "feature_y": {"type": "string", "description": "Y-axis feature name"},
                 "target": {
                     "type": "string",
                     "enum": ["particle_size_nm", "pxrd_ratio"],
-                    "description": "Target variable for importance / correlation plots",
+                    "description": "Target variable",
                 },
                 "color_by": {"type": "string", "description": "Column to use for color grouping (default: mof_type)"},
                 "top_n": {"type": "integer", "description": "Number of features for importance/pairplot (default 10)"},

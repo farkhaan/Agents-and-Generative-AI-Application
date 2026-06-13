@@ -82,10 +82,10 @@ class MOFPredictor(BaseEstimator, RegressorMixin):
         self.run_name    = self.run
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        return self._inv_fn(self.pipeline.predict(X))
+        return self._inv_fn(self.pipeline.predict(X.values))
 
     def predict_log(self, X: pd.DataFrame) -> np.ndarray:
-        return self.pipeline.predict(X)
+        return self.pipeline.predict(X.values)
 
     def score(self, X: pd.DataFrame, y_orig: np.ndarray) -> float:
         return float(r2_score(y_orig, self.predict(X)))
