@@ -304,11 +304,22 @@ with st.sidebar:
     # Example questions
     st.markdown("**Example questions**")
     examples = [
-        "Give me general information about the dataset",
+        # Level 1 — Desired outcomes
+        "For BA, linker 50mg, modulator 2g, temperature 100°C, linker 3mL, Zr6 8mL — predict particle size and PXRD ratio",
+        "How do I get NU-1000 particles smaller than 200nm using BA?",
+        # Level 2 — Simplified trends
+        "What happens to particle size when I increase the modulator concentration?",
+        "Does higher temperature give larger or smaller particles for BPh?",
+        # Level 3 — Factor analysis
         "Which feature most affects particle size for BA?",
-        "Show the PXRD ratio correlations for BPh",
-        "For BA, linker 50mg, modulator 2g, temperature 100C, "
-        "linker solution 3mL, Zr6 8mL — what is the particle size?",
+        "Is temperature or modulator more important for controlling PXRD ratio in BPh?",
+        "Show feature importance for BA particle size",
+        # Level 4 — Complex relationships
+        "How does the effect of temperature on particle size change at different modulator concentrations for BA?",
+        "Does TFA matter more at high or low modulator levels for BPh?",
+        # Feature explanations
+        "What is eq_modulator and how can I control it?",
+        "Explain regime_score and acidity_score",
     ]
     for ex in examples:
         if st.button(ex, use_container_width=True):
