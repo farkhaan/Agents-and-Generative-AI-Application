@@ -658,6 +658,7 @@ def compute_pdp_grid(
     The sklearn model is used for predictions so results reflect the
     actual fitted relationship, not just correlations.
     """
+    from .predictor import get_predictor
 
     _resolve_target(target)
     mof_type = normalize_mof_type(mof_type)
@@ -695,24 +696,34 @@ def compute_pdp_grid(
 
     # Grid: n_points evenly spaced between observed min and max
     feat_vals = pd.to_numeric(df_raw[feature], errors="coerce").dropna()
-    grid = np.linspace(float(feat_vals.min()), float(feat_vals.max()), n_points).tolist()
+    grid = np.linspace(float(feat_vals.min()), float(feat_vals.max()), n_points)
 
-    # ICE: shape (n_obs, n_points) — each row is one observation's curve
-    ice_matrix: list[list[float]] = []
-    for _, row in df_model.iterrows():
-        curve: list[float] = []
-        for gval in grid:
-            x = row.copy()
-            x[feature] = gval
-            X_row = pd.DataFrame([x])[feature_names]
-            pred = float(predictor.predict(X_row)[0])
-            curve.append(round(pred, 4))
-        ice_matrix.append(curve)
+    # ── Vectorized ICE/PDP computation ────────────────────────────
+    # Build full prediction matrix in one shot:
+    #   Shape: (n_obs * n_points, n_features)
+    #   For each grid value g_i, tile all n_obs rows with feature=g_i
+    #
+    # Old approach: n_obs * n_points separate predict() calls  → slow
+    # New approach: 1 predict() call on (n_obs*n_points, n_features) matrix → fast
 
-    # PDP: mean of ICE curves at each grid point
-    ice_arr = np.array(ice_matrix)
-    pdp_values = ice_arr.mean(axis=0).tolist()
-    pdp_values = [round(v, 4) for v in pdp_values]
+    base = df_model.values  # (n_obs, n_features)
+    feat_idx = list(feature_names).index(feature)
+
+    # Tile: repeat base n_points times, stack vertically
+    # Then overwrite the feature column with the grid values (broadcast)
+    tiled = np.tile(base, (n_points, 1))  # (n_points*n_obs, n_features)
+    grid_col = np.repeat(grid, n_obs)  # (n_points*n_obs,)
+    tiled[:, feat_idx] = grid_col
+
+    all_preds = predictor.pipeline.predict(tiled)  # (n_points*n_obs,)
+    # Apply inverse transform (log10 → nm, etc.)
+    all_preds = predictor._inv_fn(all_preds)
+
+    # Reshape to (n_points, n_obs) then transpose to (n_obs, n_points)
+    ice_arr = all_preds.reshape(n_points, n_obs).T  # (n_obs, n_points)
+
+    ice_matrix = [[round(float(v), 4) for v in row] for row in ice_arr]
+    pdp_values = [round(float(v), 4) for v in ice_arr.mean(axis=0)]
 
     # Per-obs metadata for ICE plot colouring
     obs_meta: list[dict[str, Any]] = []
@@ -731,7 +742,7 @@ def compute_pdp_grid(
         "feature": feature,
         "n_obs": n_obs,
         "n_points": n_points,
-        "grid": [round(v, 4) for v in grid],
+        "grid": [round(float(v), 4) for v in grid],
         "pdp": pdp_values,
         "ice": ice_matrix,
         "obs_meta": obs_meta,
@@ -994,7 +1005,7 @@ def suggest_synthesis_conditions(
         constraints: dict[str, list[float]] | None = None,
 ) -> dict[str, Any]:
     """
-    Task 1: Suggest synthesis conditions (raw inputs) that are predicted
+    Suggest synthesis conditions (raw inputs) that are predicted
     to produce a given target value.
 
     Strategy:

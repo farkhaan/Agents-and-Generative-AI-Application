@@ -638,7 +638,7 @@ def tool_generate_plot_code(
                             derived from analyze_interaction output.
 
     Behavior:
-      - Fetches real data from MongoDB (up to 300 rows), embeds as pd.DataFrame(data).
+      - Fetches real data from MongoDB (up to 100 rows), embeds as pd.DataFrame(data).
       - Discovers all columns dynamically — no hardcoded feature lists.
       - user_request carries free-form intent passed directly to inner Claude API call,
         which generates the final Python code. Examples: "annotate points where
@@ -653,30 +653,34 @@ def tool_generate_plot_code(
     if df_full.empty:
         return {"error": "No data available in MongoDB. Run seed_mongo.py first."}
 
-    # Sample up to 300 rows for embedding; keep all rows for stats
-    df_sample = df_full.sample(min(300, len(df_full)), random_state=42).copy()
-
     # ── 2. Discover available columns dynamically ─────────────────
     col_info = get_available_columns(mof_type)
     grouped = col_info.get("grouped", {})
     all_numeric_cols = [c["name"] for c in col_info.get("numeric_columns", [])]
 
-    # Serialise the sample data — NaN → None for JSON safety
-    df_json_ready = df_sample.where(pd.notna(df_sample), None)
+    # Keep only numeric columns + mof_type to reduce prompt size
+    keep_cols = ["mof_type"] + all_numeric_cols
+    df_full = df_full[[c for c in keep_cols if c in df_full.columns]]
+
+    # Sample max 100 rows — enough for plots, keeps prompt manageable
+    # Full dataset is small (~30-60 obs) so this takes everything
+    n_rows = min(100, len(df_full))
+    df_sample = df_full.sample(n_rows, random_state=42).copy()
+
+    # Round floats to 4dp + NaN → None for compact JSON
+    df_json_ready = df_sample.round(4).where(pd.notna(df_sample), None)
     data_records = df_json_ready.to_dict(orient="records")
 
     # ── 3. Build Claude prompt ────────────────────────────────────
-    # Build col_stats outside f-string to avoid dict-literal-in-f-string bug
     col_stats = json.dumps(
         [
             {"name": c["name"], "mean": c["mean"], "min": c["min"], "max": c["max"]}
-            for c in col_info.get("numeric_columns", [])[:30]
+            for c in col_info.get("numeric_columns", [])[:20]  # top 20 only
         ],
-        indent=2,
+        indent=None,  # compact — no indentation to save tokens
     )
-    grouped_json = json.dumps(grouped, indent=2)
-    data_json = json.dumps(data_records[:300])
-    n_rows = min(300, len(df_full))
+    grouped_json = json.dumps(grouped, indent=None)
+    data_json = json.dumps(data_records)
 
     prompt = f"""You are a Python data visualisation expert working with MOF synthesis data.
 
@@ -768,7 +772,7 @@ data = {data_json}
 
             response = client.messages.create(
                 model=_CODEGEN_MODEL,
-                max_tokens=3000,
+                max_tokens=4096,
                 messages=messages,
             )
             raw_code = _strip_fences(response.content[0].text)
