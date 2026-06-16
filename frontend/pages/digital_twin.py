@@ -60,6 +60,36 @@ def _predict(mof_type, mass_linker, mass_modulator, vol_tfa,
         return None, str(e)
 
 
+def _predict_batch(recipes):
+    """Predict many recipes in ONE backend call.
+
+    recipes: list of dicts with keys mof_type, mass_linker, mass_modulator,
+             vol_tfa, vol_linker, vol_zr6, temperature, t_addition.
+    Returns (list_of_particle_sizes, error). Each entry is a float or None.
+    """
+    payload = {"items": [
+        {
+            "mof_type":               rc["mof_type"],
+            "mass_linker":            rc["mass_linker"],
+            "mass_ba":                rc["mass_modulator"] if rc["mof_type"] == "BA"  else None,
+            "mass_bph":               rc["mass_modulator"] if rc["mof_type"] == "BPh" else None,
+            "volume_co_modulator":    rc["vol_tfa"],
+            "volume_linker_solution": rc["vol_linker"],
+            "volume_zr6_solution":    rc["vol_zr6"],
+            "temperature":            rc["temperature"],
+            "t_addition":             rc["t_addition"],
+        }
+        for rc in recipes
+    ]}
+    try:
+        r = requests.post(f"{BACKEND_URL}/predict/batch", json=payload, timeout=20)
+        r.raise_for_status()
+        preds = r.json().get("predictions", [])
+        return [p.get("particle_size_nm") for p in preds], None
+    except Exception as e:
+        return None, str(e)
+
+
 def _fig_to_bytes(fig):
     buf = io.BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", dpi=140)
@@ -115,23 +145,25 @@ with st.sidebar:
         "Zr6 solution volume (mL)", 1.0, 10.0, 8.0, step=0.5,
         help="Volume of Zr6-oxocluster solution (metal node precursor)."
     )
-    t_addition = st.radio(
-        "Addition method",
-        [25.0, 100.0],
-        format_func=lambda x: "🌡️ Hot (100°C)" if x == 100.0 else "❄️ Room temp (25°C)",
-        help="Hot addition pre-activates modulator-Zr interactions → more uniform nucleation."
+    t_addition = st.slider(
+        "Addition temperature (°C)", 25.0, 100.0, 25.0, step=5.0,
+        help="Hot addition pre-activates modulator-Zr interactions. Model switches behaviour at ~60°C."
     )
+    if t_addition >= 60:
+        st.success("🌡️ Hot addition active (≥60°C)")
+    else:
+        st.info("❄️ Room temperature addition (<60°C)")
 
     st.markdown("---")
     st.markdown("**Interaction Explorer**")
     interact_factor = st.selectbox(
         "Vary factor (X axis)",
-        ["mass_modulator", "temperature", "vol_tfa", "mass_linker"],
+        ["mass_modulator", "temperature", "vol_tfa", "mass_linker", "t_addition"],
         help="Factor to sweep across its range"
     )
     condition_factor = st.selectbox(
         "Condition on (color lines)",
-        ["temperature", "mass_modulator", "vol_tfa", "mass_linker"],
+        ["temperature", "mass_modulator", "vol_tfa", "mass_linker", "t_addition"],
         help="Factor to hold at different fixed levels"
     )
 
@@ -187,6 +219,7 @@ if ps_val is not None:
         "mass_modulator": (mass_modulator,  0.1,    5.0),
         "vol_tfa":        (vol_tfa,         0.0,  500.0),
         "temperature":    (temperature,    80.0,  130.0),
+        "t_addition":     (t_addition,     25.0,  100.0),
         "vol_linker":     (vol_linker,       1.0,   10.0),
         "vol_zr6":        (vol_zr6,          1.0,   10.0),
     }
@@ -195,33 +228,41 @@ if ps_val is not None:
         "mass_linker":    "Linker mass",
         "mass_modulator": f"{mof_type} modulator",
         "vol_tfa":        "TFA volume",
-        "temperature":    "Temperature",
+        "temperature":    "Reaction temp",
+        "t_addition":     "Addition temp",
         "vol_linker":     "Linker sol. vol.",
         "vol_zr6":        "Zr6 sol. vol.",
     }
 
-    deltas = {}
+    # Build a -20% / +20% recipe pair per factor, then predict ALL of them in a
+    # single batch call (previously 7 factors x 2 = 14 separate HTTP requests).
+    _base_recipe = {
+        "mof_type": mof_type, "mass_linker": mass_linker,
+        "mass_modulator": mass_modulator, "vol_tfa": vol_tfa,
+        "vol_linker": vol_linker, "vol_zr6": vol_zr6,
+        "temperature": temperature, "t_addition": t_addition,
+    }
+
+    sens_recipes, sens_order = [], []
     for fname, (base, lo, hi) in FACTORS.items():
         span = hi - lo
         low_val  = max(lo, base - span * 0.2)
         high_val = min(hi, base + span * 0.2)
+        for val in (low_val, high_val):
+            rec = dict(_base_recipe)
+            rec[fname] = val
+            sens_recipes.append(rec)
+        sens_order.append(fname)
 
-        def _pred_ps(**kwargs):
-            ml  = kwargs.get("mass_linker",    mass_linker)
-            mm  = kwargs.get("mass_modulator", mass_modulator)
-            vt  = kwargs.get("vol_tfa",        vol_tfa)
-            t   = kwargs.get("temperature",    temperature)
-            vl  = kwargs.get("vol_linker",     vol_linker)
-            vz  = kwargs.get("vol_zr6",        vol_zr6)
-            r, _ = _predict(mof_type, ml, mm, vt, vl, vz, t, t_addition)
-            if r and r.get("particle_size_nm"):
-                return r["particle_size_nm"]["prediction"]
-            return None
+    sens_ps, _sens_err = _predict_batch(sens_recipes)
 
-        ps_lo = _pred_ps(**{fname: low_val})
-        ps_hi = _pred_ps(**{fname: high_val})
-        if ps_lo is not None and ps_hi is not None:
-            deltas[fname] = ps_hi - ps_lo
+    deltas = {}
+    if sens_ps:
+        for i, fname in enumerate(sens_order):
+            ps_lo = sens_ps[2 * i]
+            ps_hi = sens_ps[2 * i + 1]
+            if ps_lo is not None and ps_hi is not None:
+                deltas[fname] = ps_hi - ps_lo
 
     if deltas:
         sorted_d = sorted(deltas.items(), key=lambda x: abs(x[1]))
@@ -276,6 +317,7 @@ FACTOR_MAP = {
     "mass_modulator": ("mass_modulator", mass_modulator,  0.1,    5.0),
     "vol_tfa":        ("vol_tfa",        vol_tfa,         0.0,  500.0),
     "temperature":    ("temperature",    temperature,    80.0,  130.0),
+    "t_addition":     ("t_addition",     t_addition,     25.0,  100.0),
 }
 
 if interact_factor == condition_factor:
@@ -293,30 +335,31 @@ else:
     fig.patch.set_facecolor("#F8F7F2")
     ax.set_facecolor("#F8F7F2")
 
-    for c_val, c_label, color in zip(c_levels, c_labels, line_colors):
-        ps_line = []
+    # Build every (condition level x sweep point) recipe and predict them all in
+    # ONE batch call (previously 3 x 12 = 36 separate HTTP requests). All factors
+    # — including t_addition / vol_linker / vol_zr6 — flow through the recipe so
+    # any selected factor genuinely varies.
+    _ix_base = {
+        "mass_linker": mass_linker, "mass_modulator": mass_modulator,
+        "vol_tfa": vol_tfa, "temperature": temperature,
+        "t_addition": t_addition, "vol_linker": vol_linker, "vol_zr6": vol_zr6,
+    }
+    ix_recipes = []
+    for c_val in c_levels:
         for x_val in x_vals:
-            kwargs = {
-                "mass_linker":    mass_linker,
-                "mass_modulator": mass_modulator,
-                "vol_tfa":        vol_tfa,
-                "temperature":    temperature,
-            }
-            kwargs[interact_factor]  = float(x_val)
-            kwargs[condition_factor] = float(c_val)
-            r, _ = _predict(
-                mof_type,
-                kwargs["mass_linker"],
-                kwargs["mass_modulator"],
-                kwargs["vol_tfa"],
-                vol_linker, vol_zr6,
-                kwargs["temperature"],
-                t_addition,
-            )
-            if r and r.get("particle_size_nm"):
-                ps_line.append(r["particle_size_nm"]["prediction"])
-            else:
-                ps_line.append(None)
+            rec = dict(_ix_base, mof_type=mof_type)
+            rec[interact_factor]  = float(x_val)
+            rec[condition_factor] = float(c_val)
+            ix_recipes.append(rec)
+
+    ix_ps, _ix_err = _predict_batch(ix_recipes)
+
+    n_x = len(x_vals)
+    for li, (c_val, c_label, color) in enumerate(zip(c_levels, c_labels, line_colors)):
+        if ix_ps:
+            ps_line = ix_ps[li * n_x:(li + 1) * n_x]
+        else:
+            ps_line = [None] * n_x
 
         valid = [(x, y) for x, y in zip(x_vals, ps_line) if y is not None]
         if valid:

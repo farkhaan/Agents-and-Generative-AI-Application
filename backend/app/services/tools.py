@@ -237,6 +237,75 @@ FEATURE_META = {
 }
 
 
+# ── Correlation method explanations ───────────────────────────────
+CORRELATION_METHODS = {
+    "pearson": {
+        "name": "Pearson correlation",
+        "symbol": "r",
+        "range": "[-1, 1]",
+        "formula": (
+            "r = Σ[(xᵢ - x̄)(yᵢ - ȳ)] / sqrt(Σ(xᵢ-x̄)² * Σ(yᵢ-ȳ)²)\n"
+            "  = cov(X, Y) / (σ_X * σ_Y)"
+        ),
+        "assumption": "Assumes a LINEAR relationship between X and Y. Both variables should be roughly normally distributed.",
+        "sign": "Yes — positive r means both increase together; negative means inverse relationship.",
+        "strength": "r=±1 perfect linear, r=0 no linear relationship.",
+        "best_for": "Raw continuous inputs where a straight-line relationship is expected (e.g. mass vs. concentration before log transforms).",
+        "limitation": "Misses non-linear relationships. Sensitive to outliers. Not appropriate for log-transformed features where the relationship is inherently non-linear in original space.",
+        "when_to_use": "Use when you want to check strict linearity, or compare against Spearman to detect non-linearity (large gap between r_pearson and r_spearman suggests non-linear monotone relationship).",
+    },
+    "spearman": {
+        "name": "Spearman rank correlation",
+        "symbol": "ρ (rho)",
+        "range": "[-1, 1]",
+        "formula": (
+            "ρ = 1 - 6Σdᵢ² / (n(n²-1))\n"
+            "  where dᵢ = rank(xᵢ) - rank(yᵢ)\n"
+            "  Equivalent to Pearson applied to the ranks of X and Y."
+        ),
+        "assumption": "Assumes a MONOTONE relationship (not necessarily linear). No distributional assumptions.",
+        "sign": "Yes — same interpretation as Pearson but for monotone relationships.",
+        "strength": "ρ=±1 perfect monotone relationship, ρ=0 no monotone relationship.",
+        "best_for": (
+            "Log-transformed features (eq_TFA, modulation_effect, etc.) where the relationship is "
+            "monotone but not linear. The default and recommended method for this dataset."
+        ),
+        "limitation": "Still misses non-monotone relationships (e.g. U-shaped curves). Loses information about the magnitude of differences (only uses ranks).",
+        "when_to_use": "Default choice for this MOF dataset. Most derived features are log-transformed, making Spearman more appropriate than Pearson.",
+    },
+    "mutual_info": {
+        "name": "Mutual Information (normalised)",
+        "symbol": "MI_norm",
+        "range": "[0, 1]",
+        "formula": (
+            "MI(X; Y) = Σ p(x,y) * log[p(x,y) / (p(x)*p(y))]\n"
+            "           (sum over all x,y — or integral for continuous)\n"
+            "MI_norm = MI(X; Y) / max(MI scores across all features)\n"
+            "Computed via sklearn.feature_selection.mutual_info_regression\n"
+            "  using k-nearest-neighbours density estimation."
+        ),
+        "assumption": "No assumptions about the form of the relationship. Captures ANY statistical dependency: linear, non-linear, non-monotone.",
+        "sign": "NO — MI is always ≥ 0. It measures the amount of shared information, not direction. A high MI score does not tell you whether increasing X increases or decreases Y.",
+        "strength": "MI=0 means X and Y are statistically independent. Higher = stronger dependency of any kind.",
+        "best_for": (
+            "Detecting non-linear, non-monotone relationships that Pearson/Spearman miss. "
+            "Useful for binary flags (TFA_present, addition_hot, is_likely_large) where "
+            "rank-based methods lose sensitivity."
+        ),
+        "limitation": (
+            "No direction (cannot tell positive vs. negative effect). "
+            "Scores are not comparable across datasets (hence normalised here). "
+            "Requires more data to estimate reliably — noisier on small datasets. "
+            "Cannot produce a full correlation matrix between features."
+        ),
+        "when_to_use": (
+            "Use alongside Spearman to catch non-monotone effects. "
+            "Especially useful for binary/categorical features. "
+            "If MI rank differs significantly from Spearman rank for a feature, "
+            "investigate — it may have a non-monotone effect on the target."
+        ),
+    },
+}
 
 
 
@@ -586,6 +655,37 @@ def tool_get_feature_importance(mof_type: str = None, target: str = "particle_si
     return get_feature_importance(mof_type, target, top_n, method)
 
 
+def tool_get_correlation_methods(method: str = None) -> dict[str, Any]:
+    """
+    Explains Pearson, Spearman, and Mutual Information correlation methods:
+    formula, assumptions, sign, range, best use case, and limitations.
+    Also provides guidance on which method to use for this MOF dataset.
+    """
+    if method:
+        key = method.lower().replace(" ", "_").replace("-", "_")
+        if key in ("mi", "mutual_information", "mutual_info"):
+            key = "mutual_info"
+        if key not in CORRELATION_METHODS:
+            return {
+                "error": f"Unknown method '{method}'. Valid options: pearson, spearman, mutual_info",
+                "available": list(CORRELATION_METHODS.keys()),
+            }
+        return {key: CORRELATION_METHODS[key]}
+
+    result: dict[str, Any] = dict(CORRELATION_METHODS)
+    result["_comparison"] = {
+        "has_sign": {"pearson": True, "spearman": True, "mutual_info": False},
+        "detects_nonlinear": {"pearson": False, "spearman": "monotone only", "mutual_info": True},
+        "range": {"pearson": "[-1, 1]", "spearman": "[-1, 1]", "mutual_info": "[0, 1] normalised"},
+        "recommended_for_this_dataset": (
+            "spearman — most features are log-transformed so relationships are monotone non-linear. "
+            "Use mutual_info as a complement to catch non-monotone effects, especially for binary flags. "
+            "Use pearson only to explicitly test linearity assumptions."
+        ),
+    }
+    return result
+
+
 def tool_get_feature_info(feature_name: str = None) -> dict:
     """Returns detailed explanation of a specific feature or all features."""
     if feature_name:
@@ -615,9 +715,35 @@ def tool_generate_plot_code(
     color_by: str = None,
     top_n: int = 10,
     columns: list = None,
+    hlines: list = None,
+    vlines: list = None,
+    x_range: list = None,
+    y_range: list = None,
+    cluster_by: str = None,
+    n_clusters: int = 3,
+    cluster_method: str = "quantile",
+    cluster_labels: list = None,
 ) -> dict:
     """
-    Generates ready-to-run, self-contained Python plotting code using Claude API.
+    Generates ready-to-run, self-contained INTERACTIVE Plotly code using Claude API.
+
+    Limit / reference lines and axis ranges (filled from natural language):
+      - hlines:  list of y-values → horizontal reference lines (fig.add_hline)
+      - vlines:  list of x-values → vertical reference lines (fig.add_vline)
+      - x_range: [min, max] → clamp the x-axis (fig.update_xaxes(range=...))
+      - y_range: [min, max] → clamp the y-axis (fig.update_yaxes(range=...))
+    Example: "draw a red threshold line at particle size 80" → hlines=[80].
+
+    Clustering / grouping → colour a scatter by discrete groups (works with
+    plot_type="scatter" or "cluster_scatter"):
+      - cluster_by:     column to group by (e.g. "particle_size_nm")
+      - n_clusters:     number of groups (default 3)
+      - cluster_method: "quantile" (equal-count bins, e.g. small/medium/large),
+                        "equal_width" (equal-range bins), or "kmeans" (ML clustering)
+      - cluster_labels: optional group names, e.g. ["small","medium","large"]
+    Example: "scatter coloured by size into small/medium/large" →
+      plot_type="cluster_scatter", cluster_by="particle_size_nm", n_clusters=3,
+      cluster_method="quantile", cluster_labels=["small","medium","large"].
 
     Supported plot_type values:
       scatter             — X vs Y scatter, colored by mof_type or feature
@@ -662,14 +788,24 @@ def tool_generate_plot_code(
     keep_cols = ["mof_type"] + all_numeric_cols
     df_full = df_full[[c for c in keep_cols if c in df_full.columns]]
 
-    # Sample max 100 rows — enough for plots, keeps prompt manageable
-    # Full dataset is small (~30-60 obs) so this takes everything
-    n_rows = min(100, len(df_full))
-    df_sample = df_full.sample(n_rows, random_state=42).copy()
+    # Embed the FULL dataset — it is small (~150 rows total). The cap is only a
+    # safety net so the prompt stays bounded if the dataset ever grows a lot.
+    # (Previously capped at 100, which silently dropped ~50 rows when mof_type=None.)
+    _MAX_EMBED_ROWS = 5000
+    if len(df_full) > _MAX_EMBED_ROWS:
+        df_sample = df_full.sample(_MAX_EMBED_ROWS, random_state=42).copy()
+        n_rows = _MAX_EMBED_ROWS
+    else:
+        df_sample = df_full.copy()
+        n_rows = len(df_full)
 
-    # Round floats to 4dp + NaN → None for compact JSON
+    # Round floats to 4dp + NaN → None for compact JSON.
+    # Only a tiny PREVIEW goes into the prompt (for schema/shape context). The
+    # generated code does NOT embed data — /plot/render injects the full `df`
+    # into the exec namespace, so the model must use that `df` directly. This
+    # keeps the generated code tiny and avoids max_tokens truncation.
     df_json_ready = df_sample.round(4).where(pd.notna(df_sample), None)
-    data_records = df_json_ready.to_dict(orient="records")
+    preview_records = df_json_ready.head(3).to_dict(orient="records")
 
     # ── 3. Build Claude prompt ────────────────────────────────────
     col_stats = json.dumps(
@@ -680,16 +816,71 @@ def tool_generate_plot_code(
         indent=None,  # compact — no indentation to save tokens
     )
     grouped_json = json.dumps(grouped, indent=None)
-    data_json = json.dumps(data_records)
+    preview_json = json.dumps(preview_records)
+
+    # ── Limit / reference-line + axis-range directives (from NL via the LLM) ──
+    hlines = hlines or []
+    vlines = vlines or []
+    _limit_lines = []
+    if hlines:
+        _limit_lines.append(
+            f"- Add horizontal reference line(s) at y = {list(hlines)} using "
+            "fig.add_hline(y=<val>, line_dash='dash', line_color='#cc5500', "
+            "annotation_text='y=<val>')."
+        )
+    if vlines:
+        _limit_lines.append(
+            f"- Add vertical reference line(s) at x = {list(vlines)} using "
+            "fig.add_vline(x=<val>, line_dash='dash', line_color='#2a7f8f', "
+            "annotation_text='x=<val>')."
+        )
+    if x_range:
+        _limit_lines.append(f"- Clamp the x-axis range to {list(x_range)} using fig.update_xaxes(range={list(x_range)}).")
+    if y_range:
+        _limit_lines.append(f"- Clamp the y-axis range to {list(y_range)} using fig.update_yaxes(range={list(y_range)}).")
+    limit_directives = "\n".join(_limit_lines) if _limit_lines else "(none requested)"
+
+    # ── Clustering / grouping directives (colour a scatter by discrete groups) ──
+    if cluster_by:
+        if cluster_method == "kmeans":
+            cluster_directives = (
+                f"- CLUSTERING: from sklearn.cluster import KMeans and from sklearn.preprocessing import StandardScaler. "
+                f"Decide the numeric columns used to cluster: the scatter axes (feature_x, feature_y) plus {cluster_by} "
+                "if it is numeric — call this list `cluster_cols`. "
+                "CRITICAL — KMeans/StandardScaler reject NaN: build a clean working copy FIRST: "
+                "work = df.dropna(subset=cluster_cols).copy(). "
+                f"Scale work[cluster_cols] with StandardScaler, then fit KMeans(n_clusters={n_clusters}, "
+                "random_state=42, n_init=10) on the scaled matrix to get `labels`. "
+                "Build the label column with a list comprehension (NEVER 'C' + numpy_array — that raises a "
+                "numpy string ufunc error): work['cluster'] = ['Cluster ' + str(int(c)) for c in labels]. "
+                "Draw the scatter FROM `work` (not df) and colour DISCRETELY by work['cluster'] "
+                "(categorical legend, one colour per cluster)."
+            )
+        else:
+            _binner = "pd.qcut" if cluster_method == "quantile" else "pd.cut"
+            _lbls = list(cluster_labels) if cluster_labels else None
+            cluster_directives = (
+                f"- GROUPING: bucket column '{cluster_by}' into {n_clusters} ordered groups using "
+                f"{_binner}(df['{cluster_by}'], {n_clusters}, duplicates='drop'"
+                + (f", labels={_lbls}" if _lbls else "")
+                + "). Store as df['group'] (drop NaN rows in '" + cluster_by + "' first). "
+                "Colour the scatter DISCRETELY by df['group'] with the legend ordered from low to high."
+            )
+    else:
+        cluster_directives = "(none — colour by color_by / mof_type as usual)"
 
     prompt = f"""You are a Python data visualisation expert working with MOF synthesis data.
 
-Generate a single, complete, self-contained Python script that:
-1. Creates a DataFrame from the embedded data below (use `pd.DataFrame(data)` exactly).
-2. Produces a high-quality {plot_type} plot using matplotlib and/or seaborn.
-3. Uses these exact colours: BA="#cc5500", BPh="#2a7f8f", positive correlation="#cc5500", negative="#2a7f8f".
-4. Has a clean grid (color="#e7e4d9"), tight layout, and a descriptive title.
-5. Ends with plt.show().
+Generate a single, complete, self-contained Python script that builds an INTERACTIVE Plotly figure.
+
+REQUIREMENTS:
+1. A pandas DataFrame named `df` holding the FULL dataset is ALREADY defined and ready to use.
+   Use `df` directly. Do NOT create a `data` variable, do NOT call pd.DataFrame(...), do NOT embed any rows.
+2. Produce a high-quality {plot_type} plot using Plotly (import plotly.graph_objects as go and/or plotly.express as px).
+3. Assign the final figure to a variable named exactly `fig`. Do NOT call fig.show(). Do NOT write any file.
+4. Use these exact colours: BA="#cc5500", BPh="#2a7f8f", positive correlation="#cc5500", negative="#2a7f8f".
+5. Use fig.update_layout(template="plotly_white", title=..., xaxis_title=..., yaxis_title=...).
+6. Keep it interactive: rely on Plotly's native hover; add hovertext/customdata where it helps.
 
 PARAMETERS:
 - plot_type: {plot_type}
@@ -701,30 +892,44 @@ PARAMETERS:
 - top_n: {top_n}
 - user_request: "{user_request or 'standard plot'}"
 
-AVAILABLE COLUMNS (from MongoDB, grouped by type):
+AVAILABLE COLUMNS (from the data source, grouped by type):
 {grouped_json}
 
 Column stats (for context):
 {col_stats}
 
+PLOT-TYPE GUIDANCE (use Plotly throughout):
+- scatter: px.scatter or go.Scatter(mode='markers'), colour by {color_by or 'mof_type'}.
+- correlation_heatmap: df.corr() on numeric columns, px.imshow with a diverging colour scale (e.g. 'RdBu', zmid=0, text_auto='.2f').
+- feature_importance: spearman correlations with {target}, horizontal go.Bar (orientation='h'), bars #cc5500 (positive) / #2a7f8f (negative), sorted by magnitude.
+- distribution: go.Histogram / px.histogram; use plotly.subplots.make_subplots if several panels.
+- pairplot: px.scatter_matrix on the selected features.
+- boxplot: px.box per mof_type, optionally points='all'.
+- pdp: line chart go.Scatter(mode='lines') of the grid vs predicted target taken from user_request.
+- ice: one thin low-opacity go.Scatter line per observation + a bold PDP-mean line overlay, using the arrays in user_request.
+- interaction_heatmap: bin feature_x and feature_y (pd.cut/qcut), pivot to mean predicted target, px.imshow.
+- conditional_scatter: scatter of feature vs target, colour/facet by condition bins (pd.qcut).
+- cluster_scatter: scatter of feature_x ({feature_x or 'auto'}) vs feature_y ({feature_y or 'auto'}),
+  with points coloured by the CLUSTERING/GROUPING rule below (discrete groups, e.g. small/medium/large).
+
+CLUSTERING / GROUPING (apply when listed; colour the scatter by the resulting groups):
+{cluster_directives}
+
+LIMIT / REFERENCE LINES & AXIS RANGES (apply exactly when listed):
+{limit_directives}
+
 STRICT RULES:
 - Output ONLY valid Python code. No markdown, no explanations, no comments outside code.
-- Every opened bracket/brace/parenthesis MUST be closed on the same or a later line.
-- For dict literals use: palette = dict(BA="#cc5500", BPh="#2a7f8f") OR put on one line.
-- The data variable must be assigned as: data = <the list>
-- Then: df = pd.DataFrame(data)
-- If mof_type filter is specified: df = df[df["mof_type"] == "{mof_type}"]
-- For conditional_scatter or interaction_heatmap: bin a continuous feature with pd.qcut/pd.cut,
-  use scatter colored by bins or a pivot heatmap with seaborn.heatmap.
-- For scatter: if user_request mentions annotations, highlights, or bins, include that logic.
-- For correlation_heatmap: compute corr() on numeric columns, seaborn heatmap with diverging palette.
-- For feature_importance: compute spearman correlations with {target}, horizontal bar chart.
-- For pdp/ice: use the grid and prediction arrays passed in user_request.
-- Always import: pandas as pd, matplotlib.pyplot as plt, numpy as np. Import seaborn as sns only if used.
+- Every opened bracket/brace/parenthesis MUST be closed.
+- Use the predefined `df` directly — it is the FULL dataset ({n_rows} rows), already filtered
+  to the requested mof_type. Do NOT reassign `df`, do NOT define `data`, do NOT embed any rows.
+- Always import: pandas as pd, numpy as np, and the plotly modules you use.
 - Do NOT wrap output in triple backticks. Start directly with import statements.
+- The final figure MUST be assigned to `fig` (a plotly.graph_objects.Figure).
 
-EMBEDDED DATA (first {n_rows} rows):
-data = {data_json}
+DATA SCHEMA PREVIEW (first 3 rows — FOR REFERENCE ONLY; the real full `df` is already loaded,
+do NOT reproduce or hard-code this):
+{preview_json}
 """
 
     # ── 4. Call Claude API with syntax validation + retry ──────────
@@ -799,14 +1004,24 @@ data = {data_json}
         "feature_y": feature_y,
         "target": target,
         "user_request": user_request,
+        "hlines": list(hlines),
+        "vlines": list(vlines),
+        "x_range": list(x_range) if x_range else None,
+        "y_range": list(y_range) if y_range else None,
+        "cluster_by": cluster_by,
+        "n_clusters": n_clusters if cluster_by else None,
+        "cluster_method": cluster_method if cluster_by else None,
+        "cluster_labels": list(cluster_labels) if cluster_labels else None,
         "n_rows_embedded": n_rows,
+        "full_dataset": n_rows == len(df_full),
         "available_columns": all_numeric_cols,
         "python_code": raw_code,
-        "requirements": "pandas, matplotlib, seaborn, numpy",
+        "engine": "plotly",
+        "requirements": "pandas, numpy, plotly",
         "codegen_model": _CODEGEN_MODEL,
         "note": (
-            f"Code generated by {_CODEGEN_MODEL} with {n_rows} real rows "
-            "embedded — run as-is, no external files needed. "
+            f"Interactive Plotly chart generated by {_CODEGEN_MODEL} over the full "
+            f"{n_rows}-row dataset (loaded server-side as `df`). "
             f"To change model: set CLAUDE_CODEGEN_MODEL env var."
         ),
     }
@@ -918,8 +1133,10 @@ def tool_suggest_synthesis_conditions(
 TOOL_REGISTRY = {
     "predict_target":                tool_predict_target,
     "get_summary":                   tool_get_summary,
+    "compare_experiments":           tool_compare_experiments,
     "get_correlations":              tool_get_correlations,
     "get_feature_importance":        tool_get_feature_importance,
+    "get_correlation_methods":       tool_get_correlation_methods,
     "get_feature_info":              tool_get_feature_info,
     "suggest_synthesis_conditions":  tool_suggest_synthesis_conditions,
     "compare_factor_importance":     tool_compare_factor_importance,
@@ -1056,6 +1273,26 @@ TOOL_SPECS = [
                         "pearson: linear |corr| with direction. "
                         "mutual_info: normalised MI score [0,1], no direction."
                     ),
+                },
+            },
+        },
+    },
+    {
+        "name": "get_correlation_methods",
+        "description": (
+            "Explains the three correlation methods: Pearson, Spearman, and Mutual Information. "
+            "Returns formula, assumptions, sign interpretation, range, best use case, and limitations. "
+            "Use when the user asks 'what is Spearman', 'difference between Pearson and Spearman', "
+            "'what is mutual information', 'which correlation method should I use', "
+            "or any question about how correlations are computed or interpreted."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "type": "string",
+                    "enum": ["pearson", "spearman", "mutual_info"],
+                    "description": "Specific method to explain. Leave empty to get all three with a comparison.",
                 },
             },
         },
@@ -1253,11 +1490,13 @@ TOOL_SPECS = [
     {
         "name": "generate_plot_code",
         "description": (
-            "Generates ready-to-run, self-contained Python plotting code. "
-            "Uses Claude API to write code dynamically based on real MongoDB data (embedded as pd.DataFrame). "
+            "Generates ready-to-run, self-contained INTERACTIVE Plotly code (zoom/pan/hover). "
+            "Uses Claude API to write code dynamically based on real data (embedded as pd.DataFrame). "
             "For pdp/ice plots: call compute_pdp_grid first, then pass its output via user_request. "
             "Use when the user asks for a plot, chart, visualization, or Python plotting code. "
-            "Pass user_request with any specific intent: annotations, highlights, log scale, marking outliers, etc."
+            "Pass user_request with any specific intent: annotations, highlights, log scale, marking outliers, etc. "
+            "For threshold/reference lines or axis limits, fill hlines/vlines/x_range/y_range "
+            "(e.g. 'red line at particle size 80' → hlines=[80])."
         ),
         "parameters": {
             "type": "object",
@@ -1268,13 +1507,16 @@ TOOL_SPECS = [
                         "scatter", "correlation_heatmap", "feature_importance",
                         "distribution", "pairplot", "boxplot",
                         "pdp", "ice", "interaction_heatmap", "conditional_scatter",
+                        "cluster_scatter",
                     ],
                     "description": (
                         "Type of plot. New types: "
                         "pdp=Partial Dependence Plot, "
                         "ice=Individual Conditional Expectation curves + PDP mean, "
                         "interaction_heatmap=2D grid feature_x vs feature_y coloured by predicted target, "
-                        "conditional_scatter=scatter faceted/coloured by condition bins."
+                        "conditional_scatter=scatter faceted/coloured by condition bins, "
+                        "cluster_scatter=scatter coloured by discrete groups/clusters (set cluster_by — "
+                        "e.g. colour points by size into small/medium/large)."
                     ),
                 },
                 "user_request": {
@@ -1297,6 +1539,42 @@ TOOL_SPECS = [
                 },
                 "color_by": {"type": "string", "description": "Column to use for color grouping (default: mof_type)"},
                 "top_n": {"type": "integer", "description": "Number of features for importance/pairplot (default 10)"},
+                "hlines": {
+                    "type": "array", "items": {"type": "number"},
+                    "description": "Y-values for horizontal threshold/reference lines (e.g. [80] for a limit at particle size 80).",
+                },
+                "vlines": {
+                    "type": "array", "items": {"type": "number"},
+                    "description": "X-values for vertical threshold/reference lines.",
+                },
+                "x_range": {
+                    "type": "array", "items": {"type": "number"},
+                    "description": "[min, max] to clamp the x-axis.",
+                },
+                "y_range": {
+                    "type": "array", "items": {"type": "number"},
+                    "description": "[min, max] to clamp the y-axis.",
+                },
+                "cluster_by": {
+                    "type": "string",
+                    "description": (
+                        "Column to group/cluster points by, then colour the scatter discretely "
+                        "(e.g. 'particle_size_nm' to colour by size). Use with plot_type='cluster_scatter' or 'scatter'."
+                    ),
+                },
+                "n_clusters": {"type": "integer", "description": "Number of groups/clusters (default 3)."},
+                "cluster_method": {
+                    "type": "string",
+                    "enum": ["quantile", "equal_width", "kmeans"],
+                    "description": (
+                        "How to form groups from cluster_by: 'quantile'=equal-count bins (small/medium/large), "
+                        "'equal_width'=equal-range bins, 'kmeans'=ML clustering. Default 'quantile'."
+                    ),
+                },
+                "cluster_labels": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "Optional names for the groups, low→high (e.g. ['small','medium','large']).",
+                },
             },
             "required": ["plot_type"],
         },

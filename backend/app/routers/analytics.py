@@ -20,7 +20,7 @@ def get_summary(mof_type: Optional[str] = Query(None)):
 def get_correlations(
     mof_type: Optional[str] = Query(None),
     target: str = Query("particle_size_nm"),
-    method: Literal["pearson", "spearman"] = Query("spearman"),
+    method: Literal["pearson", "spearman", "mutual_info"] = Query("spearman"),
 ):
     try:
         mof_type = normalize_mof_type(mof_type)
@@ -34,9 +34,10 @@ def get_feature_importance(
     mof_type: Optional[str] = Query(None),
     target: str = Query("particle_size_nm"),
     top_n: int = Query(10),
+    method: Literal["pearson", "spearman", "mutual_info"] = Query("spearman"),
 ):
     try:
         mof_type = normalize_mof_type(mof_type)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return svc_importance(mof_type, target, top_n)
+    return svc_importance(mof_type, target, top_n, method)

@@ -382,50 +382,76 @@ def _corr_bar_chart(corr: dict, *, target=None, mof=None, caption=None):
     st.caption(caption or "🟠 positive correlation · 🔵 negative · longer bar = stronger relationship")
 
 
-def _run_plot_code(code: str):
-    """Execute generated matplotlib/seaborn code and return PNG bytes."""
-    import io
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
-    import pandas as pd
-    plt.close("all")
-    ns = {"pd": pd, "plt": plt, "np": np, "__builtins__": __builtins__}
-    try:
-        import seaborn as sns
-        ns["sns"] = sns
-    except ImportError:
-        pass
-    try:
-        exec(code, ns)
-        figs = [plt.figure(i) for i in plt.get_fignums()]
-        if not figs:
-            return None, "No figure generated"
-        buf = io.BytesIO()
-        figs[-1].savefig(buf, format="png", bbox_inches="tight", dpi=150)
-        buf.seek(0)
-        return buf.read(), None
-    except Exception as e:
-        return None, str(e)
-    finally:
-        plt.close("all")
+def _parse_floats(s: str) -> list:
+    """Parse a comma/semicolon-separated string into a list of floats (ignores junk)."""
+    out = []
+    for tok in (s or "").replace(";", ",").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            out.append(float(tok))
+        except ValueError:
+            pass
+    return out
 
 
-def _render_charts(tool_calls: list):
+def _render_charts(tool_calls: list, msg_idx: int = 0):
     """Render charts above the assistant written explanation."""
-    for tc in tool_calls:
+    for idx, tc in enumerate(tool_calls):
         name = tc.get("name")
         res  = tc.get("result") or {}
 
         if name == "generate_plot_code":
             code = res.get("python_code", "")
             if code:
-                img_bytes, err = _run_plot_code(code)
-                if img_bytes:
-                    st.image(img_bytes, use_column_width=True)
-                elif err:
-                    st.warning(f"Could not auto-render plot: {err}")
+                # Render once on the backend, then cache the result so widget
+                # interactions (limit lines) don't re-hit /plot/render each rerun.
+                cache = st.session_state.setdefault("_plot_cache", {})
+                ckey  = str(hash(code))
+                rdata = cache.get(ckey)
+                if rdata is None:
+                    mt = res.get("mof_type")
+                    mof_filter = mt if mt in ("BA", "BPh") else None
+                    with st.spinner("🎨 Rendering plot…"):
+                        try:
+                            r = requests.post(
+                                f"{BACKEND_URL}/plot/render",
+                                json={"code": code, "mof_type": mof_filter},
+                                timeout=180,
+                            )
+                            rdata = r.json() if r.ok else {"error": f"Render failed (HTTP {r.status_code})"}
+                        except Exception:
+                            rdata = {"error": "Render timeout — copy code below to run locally."}
+                    cache[ckey] = rdata
+
+                fig_json = rdata.get("figure_json")
+                if fig_json:
+                    import plotly.io as pio
+                    fig = pio.from_json(fig_json)
+
+                    # ── Manual limit-line / axis-range controls ──────────
+                    kp = f"plot_{msg_idx}_{idx}"
+                    with st.expander("📐 Limit lines / axis range"):
+                        c1, c2 = st.columns(2)
+                        h_in = c1.text_input("Horizontal lines — y (comma-separated)", key=f"{kp}_h",
+                                             placeholder="e.g. 80, 120")
+                        v_in = c2.text_input("Vertical lines — x (comma-separated)", key=f"{kp}_v",
+                                             placeholder="e.g. 2.5")
+                    for y in _parse_floats(h_in):
+                        fig.add_hline(y=y, line_dash="dash", line_color="#cc5500",
+                                      annotation_text=f"y={y:g}")
+                    for x in _parse_floats(v_in):
+                        fig.add_vline(x=x, line_dash="dash", line_color="#2a7f8f",
+                                      annotation_text=f"x={x:g}")
+
+                    st.plotly_chart(fig, use_container_width=True, key=f"{kp}_chart")
+                elif rdata.get("image_b64"):
+                    import base64 as _b64
+                    st.image(_b64.b64decode(rdata["image_b64"]), use_column_width=True)
+                elif rdata.get("error"):
+                    st.caption(f"⚠️ {rdata['error']}")
+
                 with st.expander("🐍 Python code (copy to run locally)"):
                     st.code(code, language="python")
                 if res.get("note"):
@@ -476,50 +502,118 @@ def _render_tool_calls(tool_calls: list):
             )
 
 
+def _tool_step_label(name: str, args: dict) -> str:
+    """Convert tool name + args into a human-readable step label like Claude.ai."""
+    mof    = args.get("mof_type", "")
+    target = args.get("target", "particle size")
+    feat   = args.get("feature", "") or args.get("factor1", "")
+    f2     = args.get("factor2", "")
+    mof_str = f" for {mof}" if mof else ""
+
+    labels = {
+        "predict_target":        f"Predicted {target}{mof_str}",
+        "get_summary":           f"Retrieved dataset summary{mof_str}",
+        "get_correlations":      f"Analyzed {target} correlations{mof_str}",
+        "get_feature_importance":f"Ranked feature importance{mof_str}",
+        "get_feature_info":      f"Looked up feature definitions",
+        "get_correlation_methods":f"Reviewed correlation methods",
+        "generate_plot_code":    f"Generated plot for {feat or target}{mof_str}",
+        "get_interaction_effect":f"Analyzed interaction between {feat} × {f2}{mof_str}",
+        "compute_pdp_grid":      f"Computed PDP/ICE curves for {feat}{mof_str}",
+        "suggest_synthesis":     f"Suggested synthesis conditions{mof_str}",
+    }
+    return labels.get(name, f"Used {name.replace('_', ' ')}{mof_str}")
+
+
+def _render_thinking(steps: list, tool_calls: list = None):
+    """Display tool steps + reasoning like Claude.ai."""
+    has_tools    = bool(tool_calls)
+    has_thinking = bool(steps)
+    if not has_tools and not has_thinking:
+        return
+
+    with st.expander("🧠 Thought process", expanded=False):
+        # ── Tool steps (like Claude's "Examined X ✓") ──────────────
+        if has_tools:
+            for tc in (tool_calls or []):
+                label = _tool_step_label(tc.get("name", ""), tc.get("args", {}))
+                st.markdown(
+                    f'<div style="display:flex;align-items:center;gap:8px;'
+                    f'padding:4px 0;color:#555;font-size:0.9rem;">' 
+                    f'<span style="color:#cc5500;">✦</span> {label} ' 
+                    f'<span style="color:#2ECC71;font-size:0.8rem;">✓</span></div>',
+                    unsafe_allow_html=True
+                )
+
+        # ── Raw thinking inline (no nested expander) ──────────────
+        if has_thinking:
+            if has_tools:
+                st.markdown("---")
+            st.markdown("**💭 Internal reasoning**")
+            for step in steps:
+                sentences = [s.strip() for s in step.replace("\n", " ").split(".") if s.strip()]
+                for sentence in sentences[:6]:
+                    st.markdown(f"*{sentence}.*")
+
+
 # Render messages
-for msg in st.session_state.messages:
+for _msg_idx, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
-        # Chart first (above the written explanation), then the text, then raw tools
-        if msg["role"] == "assistant" and msg.get("tool_calls"):
-            _render_charts(msg["tool_calls"])
+        if msg["role"] == "assistant":
+            # Show thinking steps first
+            if msg.get("thinking_steps") or msg.get("tool_calls"):
+                _render_thinking(msg.get("thinking_steps", []), msg.get("tool_calls", []))
+            if msg.get("tool_calls"):
+                _render_charts(msg["tool_calls"], msg_idx=_msg_idx)
         st.markdown(msg["content"])
         if msg.get("tool_calls"):
             _render_tool_calls(msg["tool_calls"])
+
+# ── Chat input always visible (disabled while thinking) ──────────
+_is_thinking = bool(st.session_state.get("_waiting_for_response"))
+prompt = st.chat_input(
+    "Ask a question about your MOF…" if not _is_thinking else "Thinking… (you can still type your next question)",
+)
+
+# Show user message instantly then stream response in assistant bubble
+if st.session_state.get("_waiting_for_response"):
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking…"):
+            payload = {
+                "messages": [
+                    {"role": m["role"], "content": m["content"]}
+                    for m in st.session_state.messages
+                ]
+            }
+            try:
+                r = requests.post(f"{BACKEND_URL}/chat/", json=payload, timeout=120)
+                if r.status_code == 503:
+                    reply, tools = f"⚠️ {r.json().get('detail')}", []
+                elif not r.ok:
+                    reply, tools = f"⚠️ Error: {r.text}", []
+                else:
+                    data  = r.json()
+                    reply = data["reply"]
+                    tools = data.get("tool_calls", [])
+                    thinking = data.get("thinking_steps", [])
+            except Exception as e:
+                reply, tools, thinking = f"⚠️ Could not reach backend: {e}", [], []
+
+            st.session_state.messages.append(
+                {"role": "assistant", "content": reply, "tool_calls": tools, "thinking_steps": thinking}
+            )
+            del st.session_state["_waiting_for_response"]
+            if st.session_state.active_id is None:
+                save_new_conversation()
+            else:
+                update_active_conversation()
+    st.rerun()
 
 
 # ── Send a message ────────────────────────────────────────────────
 def send(user_text: str):
     st.session_state.messages.append({"role": "user", "content": user_text})
-
-    payload = {
-        "messages": [
-            {"role": m["role"], "content": m["content"]}
-            for m in st.session_state.messages
-        ]
-    }
-
-    try:
-        r = requests.post(f"{BACKEND_URL}/chat/", json=payload, timeout=120)
-        if r.status_code == 503:
-            reply, tools = f"⚠️ {r.json().get('detail')}", []
-        elif not r.ok:
-            reply, tools = f"⚠️ Error: {r.text}", []
-        else:
-            data  = r.json()
-            reply = data["reply"]
-            tools = data.get("tool_calls", [])
-    except Exception as e:
-        reply, tools = f"⚠️ Could not reach backend: {e}", []
-
-    st.session_state.messages.append(
-        {"role": "assistant", "content": reply, "tool_calls": tools}
-    )
-
-    # ── Persist to DB ─────────────────────────────────────────────
-    if st.session_state.active_id is None:
-        save_new_conversation()      # first exchange → create row
-    else:
-        update_active_conversation()  # subsequent → update row
+    st.session_state["_waiting_for_response"] = user_text
 
 
 # Handle sidebar example button
@@ -528,7 +622,7 @@ if "pending" in st.session_state:
     send(p)
     st.rerun()
 
-# Handle chat input
-if prompt := st.chat_input("Ask a question about your MOF…"):
+# Handle chat input (defined above, before thinking block)
+if prompt:
     send(prompt)
     st.rerun()

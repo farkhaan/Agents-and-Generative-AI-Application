@@ -11,6 +11,11 @@ pandas==2.2.3
 scikit-learn==1.6.1
 joblib==1.4.2
 
+# --- Plotting (figures rendered by /plot/render) ---
+plotly==6.5.2
+matplotlib==3.9.4
+seaborn==0.13.2
+
 # --- LLM (Gemini) ---
 anthropic>=0.40.0
 

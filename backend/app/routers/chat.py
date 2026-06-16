@@ -29,6 +29,7 @@ class ToolCall(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     tool_calls: list[ToolCall] = []
+    thinking_steps: list[str] = []
 
 
 @router.post("/", response_model=ChatResponse)

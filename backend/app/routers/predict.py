@@ -34,9 +34,27 @@ class ForwardResponse(BaseModel):
     features:         dict
 
 
+# Raw inputs that count as "the user provided something to predict from".
+_RAW_INPUT_FIELDS = (
+    "mass_linker", "mass_ba", "mass_bph", "volume_co_modulator",
+    "volume_linker_solution", "volume_zr6_solution", "temperature", "t_addition",
+)
+
+
+def _has_any_input(raw: dict) -> bool:
+    """True if at least one raw synthesis input is provided (not all-None)."""
+    return any(raw.get(f) is not None for f in _RAW_INPUT_FIELDS)
+
+
 @router.post("/forward", response_model=ForwardResponse)
 def predict_forward_endpoint(req: ForwardRequest):
     data = req.model_dump()
+    if not _has_any_input(data):
+        raise HTTPException(
+            422,
+            detail="At least one synthesis input (mass, volume, or temperature) "
+                   "must be provided; cannot predict from an empty recipe.",
+        )
     data = compute_derived_features(data)
 
     results = {}
@@ -72,3 +90,55 @@ def predict_forward_endpoint(req: ForwardRequest):
         features={k: v for k, v in data.items()
                   if isinstance(v, (int, float)) and v is not None},
     )
+
+
+# ── Batch prediction ──────────────────────────────────────────────
+# One request -> many recipes. Lets the Digital Twin's sensitivity (Level 3)
+# and interaction (Level 4) sweeps collapse dozens of HTTP round-trips into
+# a single call. Models are already cached in the registry, so this is cheap.
+_MAX_BATCH = 500
+
+
+class BatchForwardRequest(BaseModel):
+    items: list[ForwardRequest]
+
+
+class BatchPrediction(BaseModel):
+    particle_size_nm: Optional[float] = None
+    pxrd_ratio:       Optional[float] = None
+    error:            Optional[str]   = None
+
+
+class BatchForwardResponse(BaseModel):
+    predictions: list[BatchPrediction]
+
+
+@router.post("/batch", response_model=BatchForwardResponse)
+def predict_batch_endpoint(req: BatchForwardRequest):
+    if len(req.items) > _MAX_BATCH:
+        raise HTTPException(
+            422, detail=f"Batch too large: {len(req.items)} items (max {_MAX_BATCH})."
+        )
+
+    predictions: list[BatchPrediction] = []
+    for item in req.items:
+        raw = item.model_dump()
+        if not _has_any_input(raw):
+            predictions.append(BatchPrediction(error="no inputs provided"))
+            continue
+
+        data = compute_derived_features(raw)
+        ps = px = None
+        try:
+            ps = round(float(predict_forward(data, item.mof_type, "particle_size_nm")["prediction"]), 3)
+        except Exception:
+            ps = None
+        try:
+            px = round(float(predict_forward(data, item.mof_type, "pxrd_ratio")["prediction"]), 3)
+        except Exception:
+            px = None
+
+        err = None if (ps is not None or px is not None) else "no model / prediction failed"
+        predictions.append(BatchPrediction(particle_size_nm=ps, pxrd_ratio=px, error=err))
+
+    return BatchForwardResponse(predictions=predictions)
