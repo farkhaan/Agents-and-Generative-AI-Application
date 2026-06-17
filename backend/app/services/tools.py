@@ -753,11 +753,12 @@ def tool_generate_plot_code(
       pairplot            — seaborn pairplot for selected features
       boxplot             — boxplot + stripplot per MOF type
       pdp                 — Partial Dependence Plot: marginal effect of one feature on target,
-                            averaged across all observations. Call compute_pdp_grid first and
-                            pass its output via user_request.
+                            averaged across all observations. Just set feature_x (the feature),
+                            target and mof_type — the grid/prediction data is computed here.
       ice                 — Individual Conditional Expectation: one curve per observation +
                             PDP mean overlay. Reveals heterogeneity hidden by PDP averaging.
-                            Call compute_pdp_grid first and pass its output via user_request.
+                            Just set feature_x (the feature), target and mof_type — the
+                            grid/prediction data is computed here.
       interaction_heatmap — 2D grid: feature_x vs feature_y bins, color = mean predicted target.
                             Shows interaction visually without needing a model.
       conditional_scatter — Scatter of feature vs target, faceted or colored by condition bins
@@ -769,10 +770,50 @@ def tool_generate_plot_code(
       - user_request carries free-form intent passed directly to inner Claude API call,
         which generates the final Python code. Examples: "annotate points where
         regime_score > 0.8", "ice curves colored by TFA_present", "log scale on y-axis".
-      - For pdp/ice: paste compute_pdp_grid JSON output into user_request so Claude
-        has the precomputed grid and prediction data to plot.
+      - For pdp/ice: do NOT paste any data. This function calls compute_pdp_grid
+        internally (using feature_x/target/mof_type) and injects grid/pdp_values/
+        ice_values/obs_meta into the generated code. user_request is only for extra
+        styling intent (e.g. "colour ICE curves by TFA_present", "log y-axis").
     """
     import pandas as pd
+
+    # ── 0. PDP/ICE: compute the grid + prediction data ourselves ──
+    # Previously the caller had to paste the full compute_pdp_grid JSON into
+    # `user_request`. That forced Claude to regurgitate ~5k tokens in the main
+    # tool-call loop (the cause of the 120s chat timeout on ICE plots) and made
+    # the codegen model embed ~1300 float literals (truncation → SyntaxError).
+    # Now we fetch it here and inject the arrays into the generated code as a
+    # prelude, so the model only needs the tiny feature_x/target/mof_type args.
+    pdp_prelude = ""
+    if plot_type in ("pdp", "ice"):
+        from .analysis import compute_pdp_grid
+
+        feature = feature_x
+        if not feature:
+            return {"error": "feature_x is required for pdp/ice plots (the feature to vary)."}
+        if mof_type not in ("BA", "BPh"):
+            return {
+                "error": "mof_type must be 'BA' or 'BPh' for pdp/ice "
+                         "(the partial-dependence model is fitted per MOF type)."
+            }
+
+        pdp = compute_pdp_grid(mof_type, target, feature)
+        if "error" in pdp:
+            return pdp
+
+        # repr() of a json string → safely-escaped single-line Python literal;
+        # json.loads() parses it back inside the sandbox (json is now allowed).
+        payload_literal = repr(json.dumps(pdp, ensure_ascii=False))
+        pdp_prelude = (
+            "import json\n"
+            f"_PDP = json.loads({payload_literal})\n"
+            "grid = _PDP['grid']\n"
+            "pdp_values = _PDP['pdp']\n"
+            "ice_values = _PDP['ice']\n"
+            "obs_meta = _PDP['obs_meta']\n"
+            "feature_name = _PDP['feature']\n"
+            "target_name = _PDP['target']\n\n"
+        )
 
     # ── 1. Fetch real data from MongoDB ───────────────────────────
     df_full = get_df(mof_type)
@@ -905,8 +946,15 @@ PLOT-TYPE GUIDANCE (use Plotly throughout):
 - distribution: go.Histogram / px.histogram; use plotly.subplots.make_subplots if several panels.
 - pairplot: px.scatter_matrix on the selected features.
 - boxplot: px.box per mof_type, optionally points='all'.
-- pdp: line chart go.Scatter(mode='lines') of the grid vs predicted target taken from user_request.
-- ice: one thin low-opacity go.Scatter line per observation + a bold PDP-mean line overlay, using the arrays in user_request.
+- pdp: line chart go.Scatter(x=grid, y=pdp_values, mode='lines'). The variables `grid`
+  (list of x-values) and `pdp_values` (list of mean predicted target) are ALREADY DEFINED —
+  use them directly. Do NOT parse user_request, do NOT redefine these, do NOT use df.
+- ice: one thin low-opacity go.Scatter(x=grid, y=row, mode='lines') per observation, iterating
+  `for row in ice_values:` (a list of per-observation curves, each aligned to `grid`), then a
+  bold mean line go.Scatter(x=grid, y=pdp_values). `grid`, `ice_values`, `pdp_values` and
+  `obs_meta` (per-observation metadata, same order as ice_values) are ALREADY DEFINED — use them
+  directly. Do NOT parse user_request, do NOT redefine these, do NOT use df. To colour ICE lines
+  by a category (e.g. TFA_present), read it from obs_meta[i].
 - interaction_heatmap: bin feature_x and feature_y (pd.cut/qcut), pivot to mean predicted target, px.imshow.
 - conditional_scatter: scatter of feature vs target, colour/facet by condition bins (pd.qcut).
 - cluster_scatter: scatter of feature_x ({feature_x or 'auto'}) vs feature_y ({feature_y or 'auto'}),
@@ -930,6 +978,53 @@ STRICT RULES:
 DATA SCHEMA PREVIEW (first 3 rows — FOR REFERENCE ONLY; the real full `df` is already loaded,
 do NOT reproduce or hard-code this):
 {preview_json}
+"""
+
+    # ── PDP/ICE: override with a dedicated, minimal prompt ─────────
+    # The grid + prediction arrays are already computed (from the real fitted
+    # model) and injected as a prelude. The generic prompt above tempts the model
+    # to re-fit its own model from `df`, recompute the arrays, and use locals()/
+    # globals() — which breaks the sandbox. This focused prompt forbids all that:
+    # the model's ONLY job is to draw the figure from the predefined arrays.
+    if plot_type in ("pdp", "ice"):
+        _extra = f'\nExtra styling request (apply if sensible): "{user_request}"' if user_request else ""
+        if plot_type == "ice":
+            _plot_spec = (
+                "Build an ICE plot:\n"
+                "- One thin, low-opacity line per observation: for row in ice_values: "
+                "go.Scatter(x=grid, y=row, mode='lines', line=dict(width=1, color='#cc5500'), "
+                "opacity=0.15, showlegend=False).\n"
+                "- Then ONE bold mean line on top: go.Scatter(x=grid, y=pdp_values, mode='lines', "
+                "line=dict(width=4, color='#cc5500'), name='PDP (mean)').\n"
+                "- ice_values is a list of per-observation curves, each the same length as grid. "
+                "obs_meta[i] holds metadata (TFA_present, T_reaction, particle_size_nm) for curve i — "
+                "use it for hovertext or to colour curves by a category if requested."
+            )
+        else:
+            _plot_spec = (
+                "Build a PDP line chart: go.Scatter(x=grid, y=pdp_values, mode='lines', "
+                "line=dict(width=4, color='#cc5500'), name='PDP'). Optionally add markers."
+            )
+        prompt = f"""You are a Python data-visualisation expert. Write a SINGLE self-contained Python script that builds an interactive Plotly figure.
+
+These variables are ALREADY DEFINED in the runtime — use them DIRECTLY:
+- grid:        list of x-axis values (the feature being varied: "{feature}")
+- pdp_values:  list of mean predicted "{target}" (same length as grid)
+- ice_values:  list of per-observation curves (each a list aligned to grid)
+- obs_meta:    list of per-observation metadata dicts (same order as ice_values)
+- feature_name = "{feature}", target_name = "{target}"
+
+{_plot_spec}
+
+ABSOLUTE RULES (violating any of these breaks the plot):
+- Do NOT import or use sklearn, do NOT train/fit ANY model, do NOT compute predictions.
+- Do NOT use `df`, do NOT read MongoDB, do NOT recompute grid/pdp_values/ice_values/obs_meta — they are final.
+- Do NOT redefine grid, pdp_values, ice_values, obs_meta, feature_name or target_name.
+- Do NOT call locals(), globals(), vars(), eval() or exec().
+- Import only: plotly.graph_objects as go (and numpy as np / plotly.express as px if needed).
+- Assign the figure to a variable named exactly `fig`. Do NOT call fig.show() or write any file.
+- Use fig.update_layout(template="plotly_white", title=..., xaxis_title=feature_name, yaxis_title=target_name).
+- Output ONLY valid Python code — no markdown fences, no explanation, no comments outside code.{_extra}
 """
 
     # ── 4. Call Claude API with syntax validation + retry ──────────
@@ -988,6 +1083,11 @@ do NOT reproduce or hard-code this):
         if valid:
             break
         last_error = error_msg
+
+    # For pdp/ice, prepend the data-injection prelude so the generated code has
+    # `grid` / `pdp_values` / `ice_values` / `obs_meta` defined at render time.
+    if pdp_prelude:
+        raw_code = pdp_prelude + raw_code
 
     # Final syntax check — return error with code so user can see what went wrong
     valid, error_msg = _validate_syntax(raw_code)
@@ -1472,9 +1572,10 @@ TOOL_SPECS = [
             "grid data for a feature using the actual trained sklearn model. "
             "PDP shows the average marginal effect of a feature on the target. "
             "ICE shows one curve per observation — reveals heterogeneity that PDP averages out. "
-            "Call this BEFORE generate_plot_code with plot_type='pdp' or 'ice'. "
-            "The output embeds grid + prediction data that generate_plot_code uses to produce the chart. "
-            "Use when the user asks for a PDP, ICE plot, marginal effect, or 'how does X affect Y according to the model'."
+            "Returns the raw grid + prediction arrays as data (numbers), not a chart. "
+            "To PLOT a PDP/ICE, do NOT call this — call generate_plot_code with plot_type='pdp'/'ice' "
+            "directly (it computes the grid internally). Use this tool only when the user wants the "
+            "underlying numbers/table rather than a figure."
         ),
         "parameters": {
             "type": "object",
@@ -1492,7 +1593,9 @@ TOOL_SPECS = [
         "description": (
             "Generates ready-to-run, self-contained INTERACTIVE Plotly code (zoom/pan/hover). "
             "Uses Claude API to write code dynamically based on real data (embedded as pd.DataFrame). "
-            "For pdp/ice plots: call compute_pdp_grid first, then pass its output via user_request. "
+            "For pdp/ice plots: just set plot_type='pdp'/'ice', feature_x (the feature to vary), "
+            "target and mof_type — the grid/prediction data is computed and injected automatically. "
+            "Do NOT call compute_pdp_grid first and do NOT paste any data into user_request. "
             "Use when the user asks for a plot, chart, visualization, or Python plotting code. "
             "Pass user_request with any specific intent: annotations, highlights, log scale, marking outliers, etc. "
             "For threshold/reference lines or axis limits, fill hlines/vlines/x_range/y_range "
@@ -1523,7 +1626,8 @@ TOOL_SPECS = [
                     "type": "string",
                     "description": (
                         "Free-form description of what the user wants. "
-                        "For pdp/ice: paste the compute_pdp_grid output here so Claude can use the data. "
+                        "For pdp/ice: do NOT paste data here; only extra styling intent "
+                        "(e.g. 'colour ICE curves by TFA_present', 'log y-axis'). "
                         "Examples: 'annotate points where regime_score > 0.8', "
                         "'ice curves colored by TFA_present', "
                         "'interaction heatmap of T_reaction vs eq_modulator for particle_size_nm'."

@@ -21,7 +21,7 @@ router = APIRouter(prefix="/plot", tags=["Plot"])
 _ALLOWED_IMPORT_ROOTS = {
     "pandas", "numpy", "matplotlib", "seaborn", "math", "statistics",
     "scipy", "sklearn", "collections", "itertools", "mpl_toolkits",
-    "cycler", "datetime", "random", "plotly",
+    "cycler", "datetime", "random", "plotly", "json",
 }
 
 _SAFE_BUILTIN_NAMES = (
