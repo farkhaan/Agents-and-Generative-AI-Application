@@ -1,7 +1,7 @@
 # MOF Analysis Assistant — Agents & Generative AI Application
 
 An AI-powered analysis and prediction platform for NU-1000 (Zr6-based) MOF synthesis.
-The user asks questions in natural language; the LLM (Google Gemini, **tool-calling**)
+The user asks questions in natural language; the LLM (Claude, **tool-calling**)
 decides by itself which tool to run: prediction, correlation, feature importance, dataset summary.
 
 ## Architecture
@@ -9,7 +9,7 @@ decides by itself which tool to run: prediction, correlation, feature importance
 ```
 
 - **frontend/** — Streamlit ChatGPT-style interface
-- **backend/** — FastAPI; ML prediction + CSV-based analysis + Gemini chat
+- **backend/** — FastAPI; ML prediction + CSV-based analysis + Claude chat
   - `services/predictor.py` — loads trained models and makes predictions
   - `services/preprocessing.py` — converts raw inputs into derived features
   - `services/data_source.py` — reads the CSVs (instead of MongoDB)
@@ -24,9 +24,9 @@ decides by itself which tool to run: prediction, correlation, feature importance
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
 
-# 2) Gemini API key (free: https://aistudio.google.com/apikey)
+# 2) ANTHROPIC_API_KEY
 cp .env.example .env
-#   write GEMINI_API_KEY=... into .env
+#   write ANTHROPIC_API_KEY=... into .env
 
 # 3) Run (backend + frontend together)
 ./run.sh
@@ -35,7 +35,7 @@ cp .env.example .env
 ## Run with Docker (backend + frontend, one command)
 
 ```bash
-cp .env.example .env          # fill in GEMINI_API_KEY and MONGO_URL
+cp .env.example .env          # fill in ANTHROPIC_API_KEY and MONGO_URL
 docker compose up --build
 ```
 
