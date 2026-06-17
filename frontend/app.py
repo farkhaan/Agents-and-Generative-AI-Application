@@ -165,6 +165,8 @@ def _init_state():
         st.session_state.active_id = None   # DB id of the current conversation
     if "conv_list" not in st.session_state:
         st.session_state.conv_list = []     # sidebar list, refreshed on load
+    if "doc_ids" not in st.session_state:
+        st.session_state.doc_ids = []       # RAG: active document ids
 
 
 _init_state()
@@ -273,6 +275,44 @@ with st.sidebar:
         st.session_state.messages  = []
         st.session_state.active_id = None
         st.rerun()
+
+    st.divider()
+
+    # ── RAG: File Upload ──────────────────────────────────────────
+    st.markdown("**📎 Upload documents**")
+    st.caption("AI will read file and use while answering questions")
+
+    uploaded = st.file_uploader(
+        "Choose file (PDF, TXT, MD, CSV, DOCX)",
+        type=["pdf", "txt", "md", "csv", "docx"],
+        label_visibility="collapsed",
+    )
+    if uploaded:
+        with st.spinner(f"Processing {uploaded.name}…"):
+            try:
+                r = requests.post(
+                    f"{BACKEND_URL}/documents/upload",
+                    files={"file": (uploaded.name, uploaded.getvalue(), uploaded.type)},
+                    timeout=60,
+                )
+                if r.ok:
+                    data = r.json()
+                    doc_id = data["doc_id"]
+                    if doc_id not in st.session_state.doc_ids:
+                        st.session_state.doc_ids.append(doc_id)
+                    st.success(f"✅ {uploaded.name} ({data['chunks']} chunks)")
+                else:
+                    st.error(f"Upload failed: {r.text}")
+            except Exception as e:
+                st.error(f"Can't connect to backend: {e}")
+
+    if st.session_state.doc_ids:
+        st.caption(f"🗂️ {len(st.session_state.doc_ids)} file đang active")
+        if st.button("🗑️ Delete all files", use_container_width=True):
+            for did in st.session_state.doc_ids:
+                requests.delete(f"{BACKEND_URL}/documents/{did}", timeout=10)
+            st.session_state.doc_ids = []
+            st.rerun()
 
     st.divider()
 
@@ -583,7 +623,8 @@ if st.session_state.get("_waiting_for_response"):
                 "messages": [
                     {"role": m["role"], "content": m["content"]}
                     for m in st.session_state.messages
-                ]
+                ],
+                "doc_ids": st.session_state.doc_ids or None,
             }
             try:
                 r = requests.post(f"{BACKEND_URL}/chat/", json=payload, timeout=120)

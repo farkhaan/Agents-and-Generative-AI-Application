@@ -18,5 +18,6 @@ print(f">>> MONGO_URL = {_redact(MONGO_URL)}")
 client = AsyncIOMotorClient(MONGO_URL)
 
 db = client["mof_datalab"]
-experiments_collection = db["experiments"]
+experiments_collection   = db["experiments"]
 conversations_collection = db["conversations"]
+documents_collection     = db["documents"]

@@ -3,7 +3,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from .routers import analytics, predict, chat, experiments, conversations, plot_render
+from .routers import analytics, predict, chat, experiments, conversations, plot_render, documents
 from .services.predictor import load_all_models
 
 
@@ -45,6 +45,7 @@ app.include_router(chat.router)
 app.include_router(experiments.router)
 app.include_router(conversations.router)
 app.include_router(plot_render.router)
+app.include_router(documents.router)
 
 
 @app.get("/")

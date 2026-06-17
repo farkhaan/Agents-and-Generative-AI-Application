@@ -112,7 +112,7 @@ def _strip_image_from_result(result: dict) -> dict:
     return result
 
 
-def run_chat(messages: list[dict]) -> dict:
+def run_chat(messages: list[dict], rag_context: str = "") -> dict:
     """Runs the tool-calling loop and returns the final text reply."""
     if not messages:
         return {"reply": "Message is empty.", "tool_calls": []}
@@ -129,6 +129,17 @@ def run_chat(messages: list[dict]) -> dict:
     api_msgs  = _build_messages(messages)
     tool_calls = []
 
+    # Append RAG context to system prompt if available
+    system = SYSTEM_PROMPT
+    if rag_context:
+        system += (
+            "\n\n---\n"
+            "RELEVANT CONTENT FROM USER-UPLOADED DOCUMENTS:\n"
+            f"{rag_context}\n"
+            "---\n"
+            "Use the above content to answer the user's question when relevant."
+        )
+
     thinking_steps = []
 
     # Decide thinking once per turn (kept constant across tool rounds so the
@@ -139,7 +150,7 @@ def run_chat(messages: list[dict]) -> dict:
         create_kwargs = dict(
             model      = CLAUDE_MODEL,
             max_tokens = 8000,
-            system     = SYSTEM_PROMPT,
+            system     = system,
             tools      = tools,
             messages   = api_msgs,
         )

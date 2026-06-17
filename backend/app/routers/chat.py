@@ -6,6 +6,8 @@ from typing import Literal, Optional
 
 from ..services.llm import run_chat
 from ..services.chat_store import log_interaction, get_recent_logs
+from ..services.rag import search_documents
+from ..database.connection import documents_collection
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -18,6 +20,7 @@ class Message(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[Message]
     session_id: Optional[str] = None
+    doc_ids: Optional[list[str]] = None   # RAG: which uploaded docs to search
 
 
 class ToolCall(BaseModel):
@@ -33,10 +36,29 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/", response_model=ChatResponse)
-def chat_endpoint(req: ChatRequest):
+async def chat_endpoint(req: ChatRequest):
     msgs = [m.model_dump() for m in req.messages]
+
+    # ── RAG: retrieve relevant chunks if doc_ids provided ─────────
+    rag_context = ""
+    if req.doc_ids:
+        last_user = next(
+            (m["content"] for m in reversed(msgs) if m["role"] == "user"), ""
+        )
+        try:
+            chunks = await search_documents(
+                collection=documents_collection,
+                query=last_user,
+                doc_ids=req.doc_ids,
+            )
+            if chunks:
+                rag_context = "\n\n---\n".join(chunks)
+        except Exception as e:
+            # RAG failure is non-fatal — chat still works
+            print(f">>> RAG search error: {e}")
+
     try:
-        out = run_chat(msgs)
+        out = run_chat(msgs, rag_context=rag_context)
     except RuntimeError as e:
         # Configuration errors such as a missing API key
         raise HTTPException(status_code=503, detail=str(e))

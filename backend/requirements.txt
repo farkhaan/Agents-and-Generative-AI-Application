@@ -16,13 +16,18 @@ plotly==6.5.2
 matplotlib==3.9.4
 seaborn==0.13.2
 
-# --- LLM (Gemini) ---
+# --- LLM (Claude) ---
 anthropic>=0.40.0
 
 # --- Database (MongoDB Atlas) ---
 motor==3.7.1
 dnspython==2.8.0
 python-multipart==0.0.32
+
+# --- RAG ---
+voyageai>=0.3.0      # embeddings via voyage-3 (1024 dims, Anthropic partner)
+pdfplumber>=0.11.0   # PDF text extraction
+python-docx>=1.1.0   # DOCX text extraction
 
 # --- Frontend ---
 streamlit==1.41.1
