@@ -763,6 +763,10 @@ def tool_generate_plot_code(
                             Shows interaction visually without needing a model.
       conditional_scatter — Scatter of feature vs target, faceted or colored by condition bins
                             derived from analyze_interaction output.
+      table              — Interactive go.Table showing raw rows from the dataset. Use when
+                           the user asks for samples/rows/data (e.g. 'show 3 samples with
+                           particle_size_nm > 3000'). Filter with df.query() or boolean
+                           indexing, display ALL column values — never abbreviate.
 
     Behavior:
       - Fetches real data from MongoDB (up to 100 rows), embeds as pd.DataFrame(data).
@@ -957,6 +961,7 @@ PLOT-TYPE GUIDANCE (use Plotly throughout):
   by a category (e.g. TFA_present), read it from obs_meta[i].
 - interaction_heatmap: bin feature_x and feature_y (pd.cut/qcut), pivot to mean predicted target, px.imshow.
 - conditional_scatter: scatter of feature vs target, colour/facet by condition bins (pd.qcut).
+- table: build a go.Figure with go.Table. Filter df using the user_request conditions (e.g. df[df['particle_size_nm'] > 3000]). Show selected columns param if provided, else show: ['mof_type', 'mass_linker', 'mass_modulator', 'volume_co_modulator', 'temperature', 'particle_size_nm', 'pxrd_ratio']. header=dict(values=cols, fill_color='#2a7f8f', font_color='white'), cells=dict(values=[filtered[c].tolist() for c in cols], fill_color='white'). CRITICAL: every cell must show the REAL value — no 'see notation', no abbreviation.
 - cluster_scatter: scatter of feature_x ({feature_x or 'auto'}) vs feature_y ({feature_y or 'auto'}),
   with points coloured by the CLUSTERING/GROUPING rule below (discrete groups, e.g. small/medium/large).
 
@@ -1610,7 +1615,7 @@ TOOL_SPECS = [
                         "scatter", "correlation_heatmap", "feature_importance",
                         "distribution", "pairplot", "boxplot",
                         "pdp", "ice", "interaction_heatmap", "conditional_scatter",
-                        "cluster_scatter",
+                        "cluster_scatter", "table",
                     ],
                     "description": (
                         "Type of plot. New types: "
