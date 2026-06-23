@@ -75,6 +75,7 @@ TOOL SELECTION RULES (follow strictly):
 - User asks "suggest conditions / recipe for X nm" -> call suggest_synthesis_conditions.
 - User asks "compare these two experiments" -> call compare_experiments.
 - For PDP or ICE plots -> call generate_plot_code with plot_type="pdp" or "ice" directly. Do NOT call compute_pdp_grid first.
+- User asks for peak recipes / samples with high particle size AND high PXRD ratio / new recipes above threshold -> call generate_plot_code with plot_type="peak_recipes", pass size and ratio thresholds in user_request (e.g. user_request="size_threshold=3000, ratio_threshold=2").
 
 DATA DISPLAY RULES (follow strictly):
 - When showing a TABLE of samples/data: present every row with ALL columns as actual values. NEVER write "see notation", "see above", or refer to another section. Each cell must contain the real number or value.

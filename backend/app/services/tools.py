@@ -962,6 +962,7 @@ PLOT-TYPE GUIDANCE (use Plotly throughout):
 - interaction_heatmap: bin feature_x and feature_y (pd.cut/qcut), pivot to mean predicted target, px.imshow.
 - conditional_scatter: scatter of feature vs target, colour/facet by condition bins (pd.qcut).
 - table: build a go.Figure with go.Table. Filter df using the user_request conditions (e.g. df[df['particle_size_nm'] > 3000]). Show selected columns param if provided, else show: ['mof_type', 'mass_linker', 'mass_modulator', 'volume_co_modulator', 'temperature', 'particle_size_nm', 'pxrd_ratio']. header=dict(values=cols, fill_color='#2a7f8f', font_color='white'), cells=dict(values=[filtered[c].tolist() for c in cols], fill_color='white'). CRITICAL: every cell must show the REAL value — no 'see notation', no abbreviation.
+- peak_recipes: dark-themed peak chart. Steps: (1) sort df by particle_size_nm, deduplicate by grouping on particle_size_nm and taking mean pxrd_ratio (df_line = df.groupby('particle_size_nm')['pxrd_ratio'].mean().reset_index()), (2) draw baseline as go.Scatter(x=df_line.particle_size_nm, y=df_line.pxrd_ratio, mode='lines', line=dict(color='#2a9d8f', width=1.5, shape='spline'), opacity=0.5, name='All samples'), (3) filter peaks = df[(df.particle_size_nm > size_threshold) & (df.pxrd_ratio > ratio_threshold)] sorted by pxrd_ratio desc, take top 4, label them R1-R4, (4) draw peaks as go.Scatter(mode='markers+text', marker=dict(color='#f59e0b', size=14, symbol='diamond'), text=['R1','R2','R3','R4'], textposition='top center', textfont=dict(color='#f59e0b')), (5) add dotted threshold lines: fig.add_hline(y=ratio_threshold, line_dash='dot', line_color='#6366f1') and fig.add_vline(x=size_threshold, line_dash='dot', line_color='#ec4899'), (6) use fig.update_layout(paper_bgcolor='#0f1117', plot_bgcolor='#0f1117', font_color='#9ca3af', template='plotly_dark'). size_threshold and ratio_threshold come from user_request (default 3000 and 2.0).
 - cluster_scatter: scatter of feature_x ({feature_x or 'auto'}) vs feature_y ({feature_y or 'auto'}),
   with points coloured by the CLUSTERING/GROUPING rule below (discrete groups, e.g. small/medium/large).
 
@@ -1615,7 +1616,7 @@ TOOL_SPECS = [
                         "scatter", "correlation_heatmap", "feature_importance",
                         "distribution", "pairplot", "boxplot",
                         "pdp", "ice", "interaction_heatmap", "conditional_scatter",
-                        "cluster_scatter", "table",
+                        "cluster_scatter", "table", "peak_recipes",
                     ],
                     "description": (
                         "Type of plot. New types: "
