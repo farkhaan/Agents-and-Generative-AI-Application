@@ -147,12 +147,12 @@ with st.sidebar:
     )
     t_addition = st.slider(
         "Addition temperature (°C)", 25.0, 100.0, 25.0, step=5.0,
-        help="Hot addition pre-activates modulator-Zr interactions. Model switches behaviour at ~60°C."
+        help="Hot addition pre-activates modulator-Zr interactions. The model flags hot addition at ≥100°C."
     )
-    if t_addition >= 60:
-        st.success("🌡️ Hot addition active (≥60°C)")
+    if t_addition >= 100:
+        st.success("🌡️ Hot addition active (≥100°C)")
     else:
-        st.info("❄️ Room temperature addition (<60°C)")
+        st.info("❄️ Cold addition (<100°C)")
 
     st.markdown("---")
     st.markdown("**Interaction Explorer**")

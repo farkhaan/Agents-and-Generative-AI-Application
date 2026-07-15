@@ -287,7 +287,10 @@ with st.sidebar:
         type=["pdf", "txt", "md", "csv", "docx"],
         label_visibility="collapsed",
     )
-    if uploaded:
+    # Streamlit reruns this script on every interaction while the file stays in
+    # the uploader — guard with a signature so the same file is uploaded once.
+    _upload_sig = (uploaded.name, uploaded.size) if uploaded else None
+    if uploaded and st.session_state.get("_last_upload_sig") != _upload_sig:
         with st.spinner(f"Processing {uploaded.name}…"):
             try:
                 r = requests.post(
@@ -300,19 +303,51 @@ with st.sidebar:
                     doc_id = data["doc_id"]
                     if doc_id not in st.session_state.doc_ids:
                         st.session_state.doc_ids.append(doc_id)
+                    st.session_state["_last_upload_sig"] = _upload_sig
+                    st.session_state.pop("_docs_cache", None)  # refresh stored list
                     st.success(f"✅ {uploaded.name} ({data['chunks']} chunks)")
                 else:
                     st.error(f"Upload failed: {r.text}")
             except Exception as e:
                 st.error(f"Can't connect to backend: {e}")
 
-    if st.session_state.doc_ids:
-        st.caption(f"🗂️ {len(st.session_state.doc_ids)} file đang active")
-        if st.button("🗑️ Delete all files", use_container_width=True):
-            for did in st.session_state.doc_ids:
-                requests.delete(f"{BACKEND_URL}/documents/{did}", timeout=10)
-            st.session_state.doc_ids = []
-            st.rerun()
+    # ── Stored documents (persisted in MongoDB Atlas) ─────────────
+    # Files uploaded in ANY session are listed here — no need to re-upload.
+    # Tick a file to make the assistant use it when answering.
+    if "_docs_cache" not in st.session_state:
+        ok, data = _api("GET", "/documents/")
+        st.session_state["_docs_cache"] = data if ok else []
+    _docs = st.session_state["_docs_cache"]
+
+    if _docs:
+        st.caption("Stored documents — tick to use in chat:")
+        _valid_ids = {d["doc_id"] for d in _docs}
+        st.session_state.doc_ids = [x for x in st.session_state.doc_ids if x in _valid_ids]
+
+        for d in _docs:
+            did = d["doc_id"]
+            col_chk, col_del = st.columns([5, 1])
+            with col_chk:
+                checked = st.checkbox(
+                    f"{d['filename']} · {d['chunks']} chunk(s)",
+                    value=did in st.session_state.doc_ids,
+                    key=f"docsel_{did}",
+                )
+            with col_del:
+                if st.button("✕", key=f"docdel_{did}", help="Delete from database"):
+                    requests.delete(f"{BACKEND_URL}/documents/{did}", timeout=10)
+                    st.session_state.doc_ids = [x for x in st.session_state.doc_ids if x != did]
+                    st.session_state.pop(f"docsel_{did}", None)
+                    st.session_state.pop("_docs_cache", None)
+                    st.session_state.pop("_last_upload_sig", None)
+                    st.rerun()
+
+            if checked and did not in st.session_state.doc_ids:
+                st.session_state.doc_ids.append(did)
+            elif not checked and did in st.session_state.doc_ids:
+                st.session_state.doc_ids.remove(did)
+
+        st.caption(f"🗂️ {len(st.session_state.doc_ids)} of {len(_docs)} document(s) active in chat")
 
     st.divider()
 
@@ -546,8 +581,9 @@ def _tool_step_label(name: str, args: dict) -> str:
     """Convert tool name + args into a human-readable step label like Claude.ai."""
     mof    = args.get("mof_type", "")
     target = args.get("target", "particle size")
-    feat   = args.get("feature", "") or args.get("factor1", "")
-    f2     = args.get("factor2", "")
+    feat   = (args.get("feature", "") or args.get("feature_primary", "")
+              or args.get("feature_x", "") or args.get("factor1", ""))
+    f2     = args.get("factor2", "") or ", ".join(args.get("feature_conditions") or [])
     mof_str = f" for {mof}" if mof else ""
 
     labels = {
@@ -558,9 +594,11 @@ def _tool_step_label(name: str, args: dict) -> str:
         "get_feature_info":      f"Looked up feature definitions",
         "get_correlation_methods":f"Reviewed correlation methods",
         "generate_plot_code":    f"Generated plot for {feat or target}{mof_str}",
-        "get_interaction_effect":f"Analyzed interaction between {feat} × {f2}{mof_str}",
+        "analyze_interaction":   f"Analyzed interaction between {feat} × {f2}{mof_str}",
         "compute_pdp_grid":      f"Computed PDP/ICE curves for {feat}{mof_str}",
-        "suggest_synthesis":     f"Suggested synthesis conditions{mof_str}",
+        "suggest_synthesis_conditions": f"Suggested synthesis conditions{mof_str}",
+        "compare_experiments":   f"Compared two experiments{mof_str}",
+        "compare_factor_importance": f"Compared factor importance{mof_str}",
     }
     return labels.get(name, f"Used {name.replace('_', ' ')}{mof_str}")
 
@@ -629,9 +667,9 @@ if st.session_state.get("_waiting_for_response"):
             try:
                 r = requests.post(f"{BACKEND_URL}/chat/", json=payload, timeout=120)
                 if r.status_code == 503:
-                    reply, tools = f"⚠️ {r.json().get('detail')}", []
+                    reply, tools, thinking = f"⚠️ {r.json().get('detail')}", [], []
                 elif not r.ok:
-                    reply, tools = f"⚠️ Error: {r.text}", []
+                    reply, tools, thinking = f"⚠️ Error: {r.text}", [], []
                 else:
                     data  = r.json()
                     reply = data["reply"]

@@ -15,13 +15,23 @@ MongoDB Atlas setup required (one-time, manual):
       {
         "type": "vector",
         "path": "embedding",
-        "numDimensions": 1024,
+        "numDimensions": 512,
         "similarity": "cosine"
+      },
+      {
+        "type": "filter",
+        "path": "doc_id"
       }
     ]
   }
+  numDimensions MUST equal EMBED_DIMS below. The doc_id filter field is
+  required so retrieval can be scoped to the user's selected documents.
 
-Embedding model: voyage-3 via Voyage AI (1024 dims).
+NOTE: $vectorSearch is an Atlas-only feature — it does NOT work on a plain
+self-hosted MongoDB (e.g. the mongo:7 container in docker-compose.yml).
+Point MONGO_URL at Atlas to use RAG.
+
+Embedding model: voyage-4-lite via Voyage AI (512 dims via output_dimension).
 Set VOYAGE_API_KEY in .env — get a free key at dash.voyageai.com
 """
 
@@ -81,7 +91,9 @@ def _split_text(text: str) -> list[str]:
 async def _embed(texts: list[str]) -> list[list[float]]:
     """Return one embedding vector per text string using Voyage AI."""
     client = _get_voyage()
-    result = await client.embed(texts, model=EMBED_MODEL)
+    # output_dimension keeps stored vectors in sync with EMBED_DIMS and the
+    # Atlas index (numDimensions) — without it the model's default dims apply.
+    result = await client.embed(texts, model=EMBED_MODEL, output_dimension=EMBED_DIMS)
     return result.embeddings
 
 
@@ -179,22 +191,23 @@ async def search_documents(
 
     [query_vec] = await _embed([query])
 
-    pipeline: list[dict] = [
-        {
-            "$vectorSearch": {
-                "index":         "vector_index",
-                "path":          "embedding",
-                "queryVector":   query_vec,
-                "numCandidates": top_k * 10,
-                "limit":         top_k,
-            }
-        }
-    ]
-
+    # doc_ids must be filtered INSIDE $vectorSearch (pre-filter). A $match
+    # after the stage would filter the already-limited top_k global results
+    # and could drop every chunk from the user's selected documents.
+    vector_search: dict = {
+        "index":         "vector_index",
+        "path":          "embedding",
+        "queryVector":   query_vec,
+        "numCandidates": top_k * 10,
+        "limit":         top_k,
+    }
     if doc_ids:
-        pipeline.append({"$match": {"doc_id": {"$in": doc_ids}}})
+        vector_search["filter"] = {"doc_id": {"$in": doc_ids}}
 
-    pipeline.append({"$project": {"_id": 0, "text": 1, "filename": 1, "chunk_idx": 1}})
+    pipeline: list[dict] = [
+        {"$vectorSearch": vector_search},
+        {"$project": {"_id": 0, "text": 1, "filename": 1, "chunk_idx": 1}},
+    ]
 
     cursor  = collection.aggregate(pipeline)
     results = await cursor.to_list(length=top_k)

@@ -43,7 +43,7 @@ _INV_FN_MAP = {
 _TARGET_UNITS = {
     "particle_size_nm":  "nm",
     "pxrd_ratio":        "—",
-    "particle_size_dis": "%",
+    "particle_size_dist": "%",
 }
 
 
