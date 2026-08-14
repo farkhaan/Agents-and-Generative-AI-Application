@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy all code app
 COPY ./app ./app
-COPY ./tests ./tests
+#COPY ./tests ./tests
 COPY ./models_pkl /models
 
 # Port app
