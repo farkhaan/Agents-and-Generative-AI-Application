@@ -190,9 +190,9 @@ else:
     with c1:
         st.metric("🔵 Particle Size", f"{ps_val:.1f} nm" if ps_val else "—")
     with c2:
-        size_class = ("Small (<150 nm)" if ps_val and ps_val < 150
-                      else "Medium (150–500 nm)" if ps_val and ps_val < 500
-                      else "Large (>500 nm)" if ps_val else "—")
+        size_class = ("Small (<300 nm)" if ps_val and ps_val < 300
+                      else "Medium (300–1000 nm)" if ps_val and ps_val < 1000
+                      else "Large (>1000 nm)" if ps_val else "—")
         st.metric("Size class", size_class)
     with c3:
         st.metric("📊 PXRD ratio", f"{pxrd_val:.3f}" if pxrd_val else "—")

@@ -465,16 +465,16 @@ def _is_missing(v) -> bool:
 
 
 def _interpret_particle_size(ps_nm: float) -> str:
-    if ps_nm < 200:
-        return "Small particle (< 200 nm) — typical for low modulation."
-    elif ps_nm < 800:
-        return "Medium particle (200–800 nm)."
+    if ps_nm < 300:
+        return "Small particle (< 300 nm) — typical for low modulation."
+    elif ps_nm < 1000:
+        return "Medium particle (300–1000 nm)."
     else:
-        return "Large particle (> 800 nm) — typical for high modulation or hot addition."
+        return "Large particle (> 1000 nm) — typical for high modulation or hot addition."
 
 
 def _interpret_pxrd(pxrd: float) -> str:
-    if pxrd < 0.5:
+    if pxrd < 0.01:
         return "Low PXRD ratio — relatively low crystallinity or small domain size."
     elif pxrd < 2.0:
         return "Moderate PXRD ratio."
