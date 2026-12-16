@@ -24,11 +24,24 @@ nodes and organic linkers. This project focuses on **NU-1000-901 BA** and
 where small synthesis changes can switch the crystal architecture or particle
 size.
 
-**The dataset:** 146 lab experiments (63 BA · 83 BPh) with 6 synthesis inputs
-(modulator amount, TFA, linker amount, volumes, temperature, addition mode) and
-3 measured outputs: **mean particle size**, **PXRD phase ratio**
+**The dataset:** 146 successful lab experiments (63 BA · 83 BPh) across 150
+recorded rows; the BA CSV includes 4 unsuccessful experiments. The data covers 6
+synthesis inputs (modulator amount, TFA, linker amount, volumes, temperature,
+addition mode) and 3 measured outputs: **mean particle size**, **PXRD phase ratio**
 (NU-1000 vs NU-901), and particle-size distribution (found largely
 unpredictable from synthesis inputs and eliminated as a target).
+
+### Related publication
+
+The project dataset overlaps with the experimental data in Ramm et al.,
+"Controlling Polymorphism and Particle Size in Zr-Based Metal-Organic Frameworks
+Through Preformed Nodes and Machine-Learning-Assisted Synthesis," *Small* (2026),
+[https://doi.org/10.1002/smll.76349](https://doi.org/10.1002/smll.76349). A row-level
+comparison confirmed at least 107 matching experiments across the BA and BPh
+datasets, based on synthesis conditions, mean particle size, and size
+dispersity. The publication's phase proxy uses a different PXRD reflection ratio
+than the `reflection ratio 2.6:5.2` field in the project CSVs; these phase values
+are not directly interchangeable.
 
 ## Machine learning
 
